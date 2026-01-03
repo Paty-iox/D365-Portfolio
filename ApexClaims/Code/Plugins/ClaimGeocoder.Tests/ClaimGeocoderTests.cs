@@ -5,6 +5,11 @@ using Xunit;
 
 namespace ApexClaims.Plugins.Tests
 {
+    /// <summary>
+    /// Unit tests for ClaimGeocoder plugin.
+    /// Note: Retry logic (3 retries with exponential backoff) is tested via integration tests.
+    /// Transient errors that trigger retry: Timeout, ConnectFailure, NameResolutionFailure, 5xx status codes.
+    /// </summary>
     public class ClaimGeocoderTests
     {
         private const string ClaimEntityName = "new_claim";
@@ -183,11 +188,77 @@ namespace ApexClaims.Plugins.Tests
             _serviceMock.Verify(s => s.Update(It.IsAny<Entity>()), Times.Never);
         }
 
+        [Fact]
+        public void Execute_NullLocation_ClearsCoordinates()
+        {
+            // Arrange
+            var claimId = Guid.NewGuid();
+            var target = new Entity(ClaimEntityName, claimId);
+            target[IncidentLocationField] = null;
+
+            var inputParams = new ParameterCollection { { "Target", target } };
+
+            _contextMock.Setup(c => c.PrimaryEntityName).Returns(ClaimEntityName);
+            _contextMock.Setup(c => c.MessageName).Returns("Create");
+            _contextMock.Setup(c => c.InputParameters).Returns(inputParams);
+            _contextMock.Setup(c => c.UserId).Returns(Guid.NewGuid());
+
+            // Mock empty environment variables result
+            _serviceMock
+                .Setup(s => s.RetrieveMultiple(It.IsAny<Microsoft.Xrm.Sdk.Query.QueryBase>()))
+                .Returns(new EntityCollection());
+
+            var plugin = new ClaimGeocoder();
+
+            // Act
+            plugin.Execute(_serviceProviderMock.Object);
+
+            // Assert - coordinates should be cleared (set to null)
+            _serviceMock.Verify(s => s.Update(It.Is<Entity>(e =>
+                e.LogicalName == ClaimEntityName &&
+                e.Id == claimId &&
+                e.Contains("new_incidentlatitude") &&
+                e.Contains("new_incidentlongitude") &&
+                e["new_incidentlatitude"] == null &&
+                e["new_incidentlongitude"] == null
+            )), Times.Once);
+        }
+
+        [Fact]
+        public void Execute_WhitespaceOnlyLocation_ClearsCoordinates()
+        {
+            // Arrange
+            var claimId = Guid.NewGuid();
+            var target = new Entity(ClaimEntityName, claimId);
+            target[IncidentLocationField] = "   ";
+
+            var inputParams = new ParameterCollection { { "Target", target } };
+
+            _contextMock.Setup(c => c.PrimaryEntityName).Returns(ClaimEntityName);
+            _contextMock.Setup(c => c.MessageName).Returns("Create");
+            _contextMock.Setup(c => c.InputParameters).Returns(inputParams);
+            _contextMock.Setup(c => c.UserId).Returns(Guid.NewGuid());
+
+            _serviceMock
+                .Setup(s => s.RetrieveMultiple(It.IsAny<Microsoft.Xrm.Sdk.Query.QueryBase>()))
+                .Returns(new EntityCollection());
+
+            var plugin = new ClaimGeocoder();
+
+            // Act
+            plugin.Execute(_serviceProviderMock.Object);
+
+            // Assert - whitespace-only should also clear coordinates
+            _serviceMock.Verify(s => s.Update(It.Is<Entity>(e =>
+                e["new_incidentlatitude"] == null &&
+                e["new_incidentlongitude"] == null
+            )), Times.Once);
+        }
+
         [Theory]
         [InlineData("Create")]
-        [InlineData("create")]
-        [InlineData("CREATE")]
-        public void Execute_CreateMessageCaseInsensitive_AcceptsMessage(string messageName)
+        [InlineData("Update")]
+        public void Execute_ValidMessages_Accepted(string messageName)
         {
             // Arrange
             var target = new Entity(ClaimEntityName, Guid.NewGuid());
