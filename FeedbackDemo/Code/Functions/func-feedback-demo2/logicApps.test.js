@@ -119,10 +119,17 @@ describe('Logic App logic-feedback-processor', () => {
         expect(emails[0].Body).toContain('Dear customer,<br><br>We are sorry.<br><br>---<br><strong>Feedback Reference:</strong> FB-1001');
     });
 
-    test('stores the feedback and sends no e-mail when the analysis ended without a reply', async () => {
-        const { stored, emails } = runFeedbackProcessor(await processedFeedback({ entities: { status: 503, body: 'down' } }));
+    test.each([['keyPhrases'], ['entities']])('stores the feedback and sends the reply when the %s are missing', async (service) => {
+        const { stored, emails } = runFeedbackProcessor(await processedFeedback({ [service]: { status: 503, body: 'down' } }));
 
         expect(stored).toMatchObject({ new_priority: 100000003, new_sentimentcategory: 100000002 });
+        expect(emails).toHaveLength(1);
+    });
+
+    test('stores the feedback and sends no e-mail when the analysis ended without a reply', async () => {
+        const { stored, emails } = runFeedbackProcessor(await processedFeedback({ sentiment: { status: 503, body: 'down' } }));
+
+        expect(stored).toMatchObject({ new_priority: 100000001, new_sentimentcategory: 100000001 });
         expect(emails).toEqual([]);
     });
 

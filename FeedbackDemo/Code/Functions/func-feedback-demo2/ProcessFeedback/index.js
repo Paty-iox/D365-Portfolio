@@ -5,6 +5,16 @@ const crypto = require('crypto');
 const API_TIMEOUT_MS = 10000;
 const OPENAI_TIMEOUT_MS = 30000;
 
+// The columns for the translation, the entities and the processing log hold 2000 characters.
+// Dataverse refuses the whole update when one text is longer.
+const COLUMN_LENGTH = 2000;
+
+// The start of an error text is enough. The processing log can get several of them and has little room.
+const ERROR_TEXT_LENGTH = 150;
+
+// Language detection and Translator have different codes for these languages.
+const TRANSLATOR_CODES = { zh_chs: 'zh-Hans', zh_cht: 'zh-Hant', no: 'nb', tl: 'fil', dgo: 'doi' };
+
 // TODO: add dead letter queue handling for failed messages
 
 module.exports = async function (context, mySbMsg) {
@@ -27,12 +37,14 @@ module.exports = async function (context, mySbMsg) {
         if (languageResult.language !== 'en' && languageResult.confidence > 0.5) {
             const translationResult = await translateText(feedback.feedbackText, languageResult.language, context);
             enrichedFeedback.originalText = feedback.feedbackText;
-            enrichedFeedback.translatedText = translationResult.translatedText;
             if (translationResult.error) {
                 // The analysis goes on with the original text.
+                enrichedFeedback.translatedText = null;
                 processingLog.stages.push({ stage: 2, name: 'Translation', status: 'Failed', error: translationResult.error, timestamp: new Date().toISOString() });
             } else {
+                // The analysis uses all of a long translation, and the column gets the start.
                 textToAnalyze = translationResult.translatedText;
+                enrichedFeedback.translatedText = shorten(textToAnalyze, COLUMN_LENGTH);
                 processingLog.stages.push({ stage: 2, name: 'Translation', status: 'Success', result: { from: languageResult.language, to: 'en', translated: true }, timestamp: new Date().toISOString() });
             }
         } else {
@@ -71,17 +83,31 @@ module.exports = async function (context, mySbMsg) {
         enrichedFeedback.aiConfidence = sentimentResult.confidenceScores;
         processingLog.stages.push({ stage: 3, name: 'Sentiment Analysis', status: 'Success', result: { sentiment: sentimentInfo.label, confidence: confidenceScore, priority: priority }, timestamp: new Date().toISOString() });
 
-        // After the sentiment is stored, so that it stays when this request fails
-        enrichedFeedback.keyPhrases = (await extractKeyPhrases(textToAnalyze, context)).join(', ');
+        // The reply can be written without key phrases and entities, so the run goes on when one of them fails.
+        try {
+            const keyPhrases = await extractKeyPhrases(textToAnalyze, context);
+            enrichedFeedback.keyPhrases = keyPhrases.join(', ');
+            processingLog.stages.push({ stage: 4, name: 'Key Phrase Extraction', status: 'Success', result: { found: keyPhrases.length }, timestamp: new Date().toISOString() });
+        } catch (error) {
+            context.log.warn('Key phrase extraction failed:', error.message);
+            processingLog.stages.push({ stage: 4, name: 'Key Phrase Extraction', status: 'Failed', error: error.message, timestamp: new Date().toISOString() });
+        }
 
-        const entityResult = await extractEntities(textToAnalyze, context);
-        enrichedFeedback.entities = JSON.stringify(entityResult.entities);
-        enrichedFeedback.entitySummary = entityResult.summary;
-        processingLog.stages.push({ stage: 4, name: 'Entity Extraction', status: 'Success', result: entityResult, timestamp: new Date().toISOString() });
+        let entities;
+        try {
+            const entityResult = await extractEntities(textToAnalyze, context);
+            entities = entityResult.entities;
+            enrichedFeedback.entities = JSON.stringify(entityResult.storedEntities);
+            enrichedFeedback.entitySummary = entityResult.summary;
+            processingLog.stages.push({ stage: 5, name: 'Entity Extraction', status: 'Success', result: { found: entityResult.totalCount, stored: entityResult.storedCount }, timestamp: new Date().toISOString() });
+        } catch (error) {
+            context.log.warn('Entity extraction failed:', error.message);
+            processingLog.stages.push({ stage: 5, name: 'Entity Extraction', status: 'Failed', error: error.message, timestamp: new Date().toISOString() });
+        }
 
-        const autoResponse = await generateAutoResponse(feedback.customerName, textToAnalyze, sentimentInfo.label, entityResult.entities, context);
+        const autoResponse = await generateAutoResponse(feedback.customerName, textToAnalyze, sentimentInfo.label, entities, context);
         enrichedFeedback.autoResponse = autoResponse;
-        processingLog.stages.push({ stage: 5, name: 'Auto-Response Generation', status: 'Success', result: { responseLength: autoResponse.length }, timestamp: new Date().toISOString() });
+        processingLog.stages.push({ stage: 6, name: 'Auto-Response Generation', status: 'Success', result: { responseLength: autoResponse.length }, timestamp: new Date().toISOString() });
 
     } catch (error) {
         context.log.error('Pipeline error:', error);
@@ -91,7 +117,7 @@ module.exports = async function (context, mySbMsg) {
 
         // When a later step failed, the sentiment is already there and stays.
         if (!enrichedFeedback.sentimentCategory) {
-            const fallbackResult = basicSentiment(feedback.feedbackText);
+            const fallbackResult = basicSentiment(textToAnalyze);
             enrichedFeedback.sentimentScore = fallbackResult.score;
             enrichedFeedback.sentimentCategory = fallbackResult.category;
             enrichedFeedback.sentimentCategoryValue = fallbackResult.value;
@@ -101,7 +127,7 @@ module.exports = async function (context, mySbMsg) {
     }
 
     processingLog.endTime = new Date().toISOString();
-    processingLog.totalStages = 5;
+    processingLog.totalStages = 6;
     processingLog.successfulStages = processingLog.stages.filter(s => s.status === 'Success').length;
     enrichedFeedback.processingLog = JSON.stringify(processingLog);
     enrichedFeedback.processedAt = new Date().toISOString();
@@ -117,8 +143,7 @@ async function detectLanguage(text, context) {
     const url = `${endpoint}/text/analytics/v3.1/languages`;
     const requestBody = JSON.stringify({ documents: [{ id: '1', text: text }] });
 
-    const result = await makeCognitiveRequest(url, apiKey, requestBody, context);
-    const doc = result.documents[0];
+    const doc = await makeCognitiveRequest(url, apiKey, requestBody, context);
     const primaryLanguage = doc.detectedLanguage;
 
     return {
@@ -131,7 +156,7 @@ async function detectLanguage(text, context) {
 async function translateText(text, fromLanguage, context) {
     const apiKey = process.env.TRANSLATOR_KEY || process.env.COGNITIVE_KEY;
     const region = process.env.TRANSLATOR_REGION || 'eastus';
-    const url = `https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&from=${fromLanguage}&to=en`;
+    const url = `https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&from=${TRANSLATOR_CODES[fromLanguage] || fromLanguage}&to=en`;
     const requestBody = JSON.stringify([{ text: text }]);
 
     try {
@@ -148,8 +173,7 @@ async function analyzeSentiment(text, context) {
     const apiKey = process.env.COGNITIVE_KEY;
     const requestBody = JSON.stringify({ documents: [{ id: '1', language: 'en', text: text }] });
 
-    const result = await makeCognitiveRequest(`${endpoint}/text/analytics/v3.1/sentiment`, apiKey, requestBody, context);
-    const doc = result.documents[0];
+    const doc = await makeCognitiveRequest(`${endpoint}/text/analytics/v3.1/sentiment`, apiKey, requestBody, context);
     return { sentiment: doc.sentiment, confidenceScores: doc.confidenceScores };
 }
 
@@ -158,8 +182,8 @@ async function extractKeyPhrases(text, context) {
     const apiKey = process.env.COGNITIVE_KEY;
     const requestBody = JSON.stringify({ documents: [{ id: '1', language: 'en', text: text }] });
 
-    const result = await makeCognitiveRequest(`${endpoint}/text/analytics/v3.1/keyPhrases`, apiKey, requestBody, context);
-    return result.documents[0]?.keyPhrases || [];
+    const doc = await makeCognitiveRequest(`${endpoint}/text/analytics/v3.1/keyPhrases`, apiKey, requestBody, context);
+    return doc.keyPhrases;
 }
 
 async function extractEntities(text, context) {
@@ -168,15 +192,13 @@ async function extractEntities(text, context) {
     const url = `${endpoint}/text/analytics/v3.1/entities/recognition/general`;
     const requestBody = JSON.stringify({ documents: [{ id: '1', language: 'en', text: text }] });
 
-    const result = await makeCognitiveRequest(url, apiKey, requestBody, context);
-    const doc = result.documents[0];
+    const doc = await makeCognitiveRequest(url, apiKey, requestBody, context);
 
-    const groupedEntities = {};
-    doc.entities.forEach(entity => {
-        const category = entity.category;
-        if (!groupedEntities[category]) groupedEntities[category] = [];
-        groupedEntities[category].push({ text: entity.text, confidence: entity.confidenceScore, subcategory: entity.subcategory || null });
-    });
+    const groupedEntities = groupByCategory(doc.entities);
+
+    // The last entities are left out when the column cannot hold all of them.
+    const stored = [...doc.entities];
+    while (JSON.stringify(groupByCategory(stored)).length > COLUMN_LENGTH) stored.pop();
 
     const summaryParts = [];
     if (groupedEntities.Product) summaryParts.push(`Products: ${groupedEntities.Product.map(e => e.text).join(', ')}`);
@@ -184,7 +206,28 @@ async function extractEntities(text, context) {
     if (groupedEntities.Location) summaryParts.push(`Locations: ${groupedEntities.Location.map(e => e.text).join(', ')}`);
     if (groupedEntities.Organization) summaryParts.push(`Organizations: ${groupedEntities.Organization.map(e => e.text).join(', ')}`);
 
-    return { entities: groupedEntities, summary: summaryParts.join(' | ') || 'No entities detected', totalCount: doc.entities.length };
+    return {
+        entities: groupedEntities,
+        summary: summaryParts.join(' | ') || 'No entities detected',
+        totalCount: doc.entities.length,
+        storedEntities: groupByCategory(stored),
+        storedCount: stored.length
+    };
+}
+
+function groupByCategory(entities) {
+    const groupedEntities = {};
+    entities.forEach(entity => {
+        const category = entity.category;
+        if (!groupedEntities[category]) groupedEntities[category] = [];
+        groupedEntities[category].push({ text: entity.text, confidence: entity.confidenceScore, subcategory: entity.subcategory || null });
+    });
+    return groupedEntities;
+}
+
+// Returns the start of a text that is too long, with "…" at its end. Leaves out half of a surrogate pair.
+function shorten(text, length) {
+    return text.length > length ? `${text.slice(0, length - 1).replace(/[\uD800-\uDBFF]$/, '')}…` : text;
 }
 
 async function generateAutoResponse(customerName, feedbackText, sentiment, entities, context) {
@@ -210,7 +253,8 @@ Guidelines:
 - Do not make promises you cannot keep
 - Sign off as "Customer Support Team"`;
 
-    const userPrompt = `Customer Name: ${customerName}\nSentiment: ${sentiment}\nTheir Feedback: "${feedbackText}"\nEntities Mentioned: ${JSON.stringify(entities)}\n\nGenerate an appropriate response:`;
+    const entitiesLine = entities ? `\nEntities Mentioned: ${JSON.stringify(entities)}` : '';
+    const userPrompt = `Customer Name: ${customerName}\nSentiment: ${sentiment}\nTheir Feedback: "${feedbackText}"${entitiesLine}\n\nGenerate an appropriate response:`;
 
     const requestBody = JSON.stringify({
         messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: userPrompt }],
@@ -222,7 +266,7 @@ Guidelines:
         const result = await makeOpenAIRequest(url, apiKey, requestBody, context);
         const reply = result.choices[0].message.content;
         // The content filter can hold the text back
-        if (!reply) throw new Error('OpenAI API returned no text');
+        if (!reply?.trim()) throw new Error('OpenAI API returned no text');
         return reply;
     } catch (error) {
         context.log.warn('OpenAI failed:', error.message);
@@ -239,8 +283,16 @@ function generateTemplateResponse(customerName, sentiment) {
     return templates[sentiment] || templates['Neutral'];
 }
 
+// Returns the result for the one document of a request. The status is 200 also when the document was refused.
 async function makeCognitiveRequest(url, apiKey, body, context) {
-    return JSON.parse(await post('Cognitive API', url, { 'Ocp-Apim-Subscription-Key': apiKey }, body));
+    const { documents, errors } = JSON.parse(await post('Cognitive API', url, { 'Ocp-Apim-Subscription-Key': apiKey }, body));
+    if (documents.length === 0) {
+        const { error } = errors[0];
+        // The inner error is more precise, but not always there.
+        const { message } = error.innererror || error;
+        throw new Error(`Cognitive API returned an error: ${shorten(message, ERROR_TEXT_LENGTH)}`);
+    }
+    return documents[0];
 }
 
 async function makeTranslatorRequest(url, apiKey, body, region, context) {
@@ -264,14 +316,15 @@ function post(service, url, headers, body, timeout = API_TIMEOUT_MS) {
 
         const req = https.request(options, (res) => {
             let data = '';
+            // A character can be split over two chunks.
+            res.setEncoding('utf8');
             res.on('error', reject);
             res.on('data', (chunk) => { data += chunk; });
             res.on('end', () => {
                 if (res.statusCode >= 200 && res.statusCode < 300) {
                     resolve(data);
                 } else {
-                    // The start is enough. The message also goes into the processing log, which has little room.
-                    reject(new Error(`${service} returned ${res.statusCode}: ${data.slice(0, 200)}`));
+                    reject(new Error(`${service} returned ${res.statusCode}: ${shorten(data, ERROR_TEXT_LENGTH)}`));
                 }
             });
         });
@@ -320,11 +373,14 @@ function createSasToken(uri, keyName, key) {
 
 function basicSentiment(text) {
     const lowerText = text.toLowerCase();
-    const positiveWords = ['great', 'excellent', 'amazing', 'love', 'fantastic', 'wonderful', 'awesome', 'super', 'useful', 'helpful'];
-    const negativeWords = ['bad', 'terrible', 'awful', 'hate', 'worst', 'poor', 'disappointed', 'frustrated', 'angry', 'useless'];
+    // A word counts with every ending, such as "greatest" and "hated". "super" and "bad" need the
+    // word boundary, because they are also the start of words such as "supervisor" and "badge".
+    const positiveWords = ['great', 'excellent', 'amazing', 'love', 'fantastic', 'wonderful', 'awesome', 'super\\b', 'superb', 'superfast', 'superior', 'useful', 'helpful'];
+    const negativeWords = ['bad\\b', 'badly', 'terrible', 'awful', 'hate', 'worst', 'poor', 'disappointed', 'frustrated', 'angry', 'useless', 'unhelpful'];
+    const isInText = (word) => new RegExp(`\\b${word}`).test(lowerText);
 
-    let positiveCount = positiveWords.filter(word => lowerText.includes(word)).length;
-    let negativeCount = negativeWords.filter(word => lowerText.includes(word)).length;
+    let positiveCount = positiveWords.filter(isInText).length;
+    let negativeCount = negativeWords.filter(isInText).length;
 
     if (positiveCount > negativeCount) return { category: 'Positive', value: 100000000, score: 0.75 };
     if (negativeCount > positiveCount) return { category: 'Negative', value: 100000002, score: 0.25 };
