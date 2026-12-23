@@ -164,6 +164,44 @@ describe('ProcessFeedback Azure Function', () => {
         });
     });
 
+    // Text Analytics refuses a text in a language that the feature does not support.
+    describe('language of the analysed text', () => {
+        const documents = (requests) => ['sentiment', 'keyPhrases', 'entities']
+            .map((name) => JSON.parse(requests.find(({ service }) => service === name).body).documents[0]);
+
+        test('is English for a translation', async () => {
+            const requests = fakeServices({ language: GERMAN });
+
+            await run();
+
+            expect(documents(requests)).toEqual(Array(3).fill({ id: '1', language: 'en', text: 'The parcel came late.' }));
+        });
+
+        test.each([
+            ['de', 'de', 'de'],
+            ['zh_chs', 'zh-hans', 'zh-hans'],
+            ['zh_cht', 'zh-hant', 'zh-hant'],
+            ['kmr', 'ku', 'ku'],
+            ['tl', 'fil', 'en'],
+            ['be', 'be', 'en'],
+            ['mt', 'en', 'en']
+        ])('for %s without a translation is %s for the sentiment and the key phrases, and %s for the entities', async (detected, expected, expectedForEntities) => {
+            const requests = fakeServices({ language: language(detected, 'Name of the language'), translation: { status: 503, body: 'down' } });
+
+            await run();
+
+            expect(documents(requests)).toEqual([expected, expected, expectedForEntities].map((code) => ({ id: '1', language: code, text: FEEDBACK.feedbackText })));
+        });
+
+        test.each([['nl', 0.5, 'nl'], ['(Unknown)', 0, 'en']])('for %s with the confidence %d is %s', async (detected, confidence, expected) => {
+            const requests = fakeServices({ language: language(detected, 'Name of the language', confidence) });
+
+            await run();
+
+            expect(documents(requests).map((document) => document.language)).toEqual([expected, expected, expected]);
+        });
+    });
+
     // Dataverse refuses the whole update when one text is longer than its column.
     describe('results for columns with 2000 characters', () => {
         const parcels = (count) => Array.from({ length: count }, (_, i) => ({ text: `parcel ${i + 1}`, category: 'Product', confidenceScore: 0.8 }));
