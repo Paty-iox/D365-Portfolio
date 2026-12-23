@@ -49,9 +49,7 @@
     </Content>
   </ItemGroup>
   
-  <ItemGroup>
-    <ProjectReference Include="..\FraudRiskBar\FraudRiskBar.pcfproj" />
-  </ItemGroup>
+  <!-- The control is packed from src/Controls, not through a project reference: that would rename it to new_ApexInsurance.FraudRiskBar, and the claim form would no longer find it. -->
 
   <Import Project="$(MSBuildToolsPath)\Microsoft.Common.targets" />
   <Import Project="$(PowerAppsTargetsPath)\Microsoft.PowerApps.VisualStudio.Solution.targets" Condition="Exists('$(PowerAppsTargetsPath)\Microsoft.PowerApps.VisualStudio.Solution.targets')" />

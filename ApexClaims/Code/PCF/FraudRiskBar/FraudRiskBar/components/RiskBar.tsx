@@ -17,8 +17,10 @@ export interface RiskBarProps {
     enableAnimation: boolean;
     enablePulse: boolean;
     barHeight: number;
-    disabled?: boolean;
 }
+
+const NO_SCORE_TEXT_COLOR = "#374151";
+const NO_SCORE_TEXT_HEIGHT = 14;
 
 export const RiskBar: React.FC<RiskBarProps> = ({
     score,
@@ -27,10 +29,8 @@ export const RiskBar: React.FC<RiskBarProps> = ({
     showHeader,
     enableAnimation,
     enablePulse,
-    barHeight,
-    disabled = false
+    barHeight
 }) => {
-    const [displayScore, setDisplayScore] = React.useState<number | null>(null);
     const [animatedWidth, setAnimatedWidth] = React.useState<number>(0);
     const [containerWidth, setContainerWidth] = React.useState<number>(400);
     const containerRef = React.useRef<HTMLDivElement>(null);
@@ -40,6 +40,7 @@ export const RiskBar: React.FC<RiskBarProps> = ({
     const fillColor = clampedScore !== null ? getFillColor(clampedScore) : "#9CA3AF";
     const showCriticalPulse = enablePulse && isCritical(clampedScore);
     const isMinimal = containerWidth < 200;
+    const animate = enableAnimation && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
     React.useEffect(() => {
         if (!containerRef.current) return;
@@ -56,14 +57,11 @@ export const RiskBar: React.FC<RiskBarProps> = ({
 
     React.useEffect(() => {
         if (clampedScore === null) {
-            setDisplayScore(null);
             setAnimatedWidth(0);
             return;
         }
 
-        setDisplayScore(clampedScore);
-
-        if (!enableAnimation) {
+        if (!animate) {
             setAnimatedWidth(clampedScore);
             return;
         }
@@ -73,7 +71,7 @@ export const RiskBar: React.FC<RiskBarProps> = ({
         const startTime = performance.now();
         let animationId: number;
 
-        const animate = (currentTime: number) => {
+        const step = (currentTime: number) => {
             const elapsed = currentTime - startTime;
             const progress = Math.min(elapsed / duration, 1);
 
@@ -84,39 +82,38 @@ export const RiskBar: React.FC<RiskBarProps> = ({
             setAnimatedWidth(currentWidth);
 
             if (progress < 1) {
-                animationId = requestAnimationFrame(animate);
+                animationId = requestAnimationFrame(step);
             }
         };
 
-        animationId = requestAnimationFrame(animate);
+        animationId = requestAnimationFrame(step);
 
         return () => {
             if (animationId) cancelAnimationFrame(animationId);
         };
-    }, [clampedScore, enableAnimation]);
+    }, [clampedScore, animate]);
 
     const trackBackground = "#E5E7EB";
+    const trackHeight = clampedScore === null ? Math.max(barHeight, NO_SCORE_TEXT_HEIGHT) : barHeight;
 
     const containerStyle: React.CSSProperties = {
         width: "100%",
         maxWidth: "450px",
         minWidth: "150px",
-        fontFamily: "'Segoe UI', Tahoma, Geneva, Verdana, sans-serif",
-        opacity: disabled ? 0.5 : 1,
-        pointerEvents: disabled ? "none" : "auto"
+        fontFamily: "'Segoe UI', Tahoma, Geneva, Verdana, sans-serif"
     };
 
     const scoreDisplayStyle: React.CSSProperties = {
         fontSize: "18px",
         fontWeight: 700,
-        color: fillColor
+        color: riskLevel?.textColor ?? NO_SCORE_TEXT_COLOR
     };
 
     const trackStyle: React.CSSProperties = {
         position: "relative",
         width: "100%",
-        height: `${barHeight}px`,
-        borderRadius: `${barHeight / 2}px`,
+        height: `${trackHeight}px`,
+        borderRadius: `${trackHeight / 2}px`,
         background: trackBackground,
         overflow: "hidden"
     };
@@ -128,14 +125,9 @@ export const RiskBar: React.FC<RiskBarProps> = ({
         height: "100%",
         width: `${animatedWidth}%`,
         backgroundColor: fillColor,
-        borderRadius: `${barHeight / 2}px`,
-        transition: enableAnimation ? "background-color 0.15s ease-out" : "width 0.3s ease-out, background-color 0.15s ease-out"
+        borderRadius: `${trackHeight / 2}px`,
+        transition: animate ? "background-color 0.15s ease-out" : "none"
     };
-
-
-    const pulseStyle: React.CSSProperties = showCriticalPulse ? {
-        animation: "pulse-glow 2s ease-in-out infinite"
-    } : {};
 
     const ticksContainerStyle: React.CSSProperties = {
         position: "relative",
@@ -170,7 +162,8 @@ export const RiskBar: React.FC<RiskBarProps> = ({
         left: "50%",
         transform: "translate(-50%, -50%)",
         fontSize: "12px",
-        color: "#6B7280",
+        lineHeight: `${NO_SCORE_TEXT_HEIGHT}px`,
+        color: NO_SCORE_TEXT_COLOR,
         fontWeight: 500
     };
 
@@ -179,10 +172,7 @@ export const RiskBar: React.FC<RiskBarProps> = ({
             ref={containerRef}
             className={`fraud-risk-bar ${showCriticalPulse ? "critical" : ""}`}
             style={containerStyle}
-            role="progressbar"
-            aria-valuenow={clampedScore ?? undefined}
-            aria-valuemin={0}
-            aria-valuemax={100}
+            role="img"
             aria-label={getAriaLabel(clampedScore)}
             tabIndex={0}
         >
@@ -193,13 +183,13 @@ export const RiskBar: React.FC<RiskBarProps> = ({
                     ) : <span />}
                     {showHeader && (
                         <span style={scoreDisplayStyle}>
-                            {displayScore !== null ? displayScore : "—"}
+                            {clampedScore ?? "—"}
                         </span>
                     )}
                 </div>
             )}
 
-            <div style={{ ...trackStyle, ...pulseStyle }} className="fraud-risk-track">
+            <div style={trackStyle} className="fraud-risk-track">
                 {clampedScore !== null ? (
                     <div style={fillStyle} className="fraud-risk-fill" />
                 ) : (

@@ -144,4 +144,22 @@ describe('riskLevels utility functions', () => {
             expect(COLOR_ZONES.red).toBeDefined();
         });
     });
+
+    describe('text colors', () => {
+        const luminance = (color: string) => {
+            const [red, green, blue] = [1, 3, 5]
+                .map((start) => parseInt(color.slice(start, start + 2), 16) / 255)
+                .map((part) => (part <= 0.03928 ? part / 12.92 : Math.pow((part + 0.055) / 1.055, 2.4)));
+            return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+        };
+        const contrast = (one: string, other: string) => {
+            const [dark, light] = [luminance(one), luminance(other)].sort((a, b) => a - b);
+            return (light + 0.05) / (dark + 0.05);
+        };
+
+        test.each(RISK_LEVELS)('$label is readable on its label and on white (WCAG AA, 4.5:1)', (level) => {
+            expect(contrast(level.textColor, level.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+            expect(contrast(level.textColor, '#FFFFFF')).toBeGreaterThanOrEqual(4.5);
+        });
+    });
 });
