@@ -8,7 +8,7 @@
       "Check_Auto_Response": {
         "actions": {
           "Build_Email_Body": {
-            "inputs": "@concat(\n  replace(coalesce(body('Parse_Feedback_Data')?['autoResponse'], ''), decodeUriComponent('%0A'), '<br>'),\n  '<br><br>---<br><strong>Feedback Reference:</strong> ',\n  outputs('Update_Dataverse_Record')?['body/new_feedbackid'],\n  '<br><strong>Submitted:</strong> ',\n  formatDateTime(body('Parse_Feedback_Data')?['submittedOn'], 'MMMM dd, yyyy ')\n)",
+            "inputs": "@concat(\n  replace(replace(replace(replace(coalesce(body('Parse_Feedback_Data')?['autoResponse'], ''), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), decodeUriComponent('%0A'), '<br>'),\n  '<br><br>---<br><strong>Feedback Reference:</strong> ',\n  outputs('Update_Dataverse_Record')?['body/new_feedbackid'],\n  '<br><strong>Submitted:</strong> ',\n  formatDateTime(body('Parse_Feedback_Data')?['submittedOn'], 'MMMM dd, yyyy ')\n)",
             "runAfter": {},
             "type": "Compose"
           },
