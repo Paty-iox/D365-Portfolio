@@ -330,8 +330,32 @@ describe('ProcessFeedback Azure Function', () => {
             ['Superfast delivery', 'Positive'],
             ['Superior quality', 'Positive'],
             ['The staff were hateful', 'Negative'],
-            ['It was packed badly', 'Negative']
-        ])('finds the words of the list and their forms in "%s"', async (feedbackText, expected) => {
+            ['It was packed badly', 'Negative'],
+            ['The delivery was terribly slow', 'Negative'],
+            ['The service was disappointing', 'Negative'],
+            ['I was greatly disappointed', 'Negative'],
+            ['We greatly appreciate the quick answer', 'Positive'],
+            ['Such a frustrating call', 'Negative'],
+            ['I want to speak to your superior about this', 'Neutral'],
+            ['The staff were not helpful', 'Negative'],
+            ['The answer wasn’t very useful', 'Negative'],
+            ["It isn't as great as it looks", 'Negative'],
+            ['The staff were not terribly helpful', 'Negative'],
+            ['There was no useful answer', 'Negative'],
+            ['The app is no longer useful', 'Negative'],
+            ['They were not only helpful but also quick', 'Positive'],
+            ['Any problems? No\nGreat service', 'Positive'],
+            ["I couldn't love it more", 'Positive'],
+            ['The staff have never been so helpful', 'Positive'],
+            ['I have never been so disappointed', 'Negative'],
+            ['It should not be so frustrating', 'Negative'],
+            ['Oh no awful service', 'Negative'],
+            ['The food was not bad', 'Neutral'],
+            ['You won’t be disappointed', 'Neutral'],
+            ['It was not at all disappointing', 'Neutral'],
+            ['No frustration at all, great support', 'Positive'],
+            ['The food did not disappoint', 'Neutral']
+        ])('the word list rates "%s" as %s', async (feedbackText, expected) => {
             const requests = fakeServices({ sentiment: { status: 503, body: 'down' } });
 
             await run({ ...FEEDBACK, feedbackText });
