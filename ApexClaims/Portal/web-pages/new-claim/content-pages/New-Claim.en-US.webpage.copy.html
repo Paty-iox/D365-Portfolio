@@ -87,8 +87,8 @@
         </div>
       </div>
 
-      <div class="alert alert-warning" id="policy-expired-warning" style="display:none;">
-        <span>⚠ This policy has expired. Claims submitted may not be covered.</span>
+      <div class="alert alert-warning" id="policy-warning" style="display:none;">
+        <span>⚠ <span id="policy-warning-reason"></span> Claims submitted may not be covered.</span>
       </div>
     </div>
 
@@ -177,7 +177,7 @@
 
       <div class="upload-section">
         <h3>Additional Documents (Optional)</h3>
-        <p class="upload-hint">Police reports, receipts, or other supporting documents.</p>
+        <p class="upload-hint">Police reports, receipts, or other supporting documents. You can upload up to 10 files. Choose a type for each one.</p>
 
         <div class="upload-zone" id="doc-upload-zone">
           <div class="upload-zone-content">
@@ -189,6 +189,7 @@
         </div>
 
         <div class="upload-preview" id="doc-preview"></div>
+        <div class="field-error" id="doc-error"></div>
       </div>
     </div>
 

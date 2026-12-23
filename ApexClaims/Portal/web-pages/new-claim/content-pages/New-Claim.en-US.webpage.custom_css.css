@@ -231,6 +231,14 @@ input.valid {
   border-color: var(--success);
 }
 
+input:disabled,
+select:disabled,
+textarea:disabled {
+  background-color: var(--gray-100);
+  color: var(--gray-600);
+  cursor: not-allowed;
+}
+
 select {
   cursor: pointer;
   appearance: none;
@@ -362,6 +370,14 @@ textarea {
 
 .policy-card-status.expired {
   background: var(--warning);
+}
+
+.policy-card-status.pending {
+  background: var(--gray-600);
+}
+
+.policy-card-status.cancelled {
+  background: var(--danger);
 }
 
 .policy-card-body {
@@ -540,6 +556,21 @@ textarea {
   text-overflow: ellipsis;
   overflow: hidden;
   white-space: nowrap;
+}
+
+#doc-preview .upload-entry {
+  width: 160px;
+}
+
+#doc-preview .upload-item {
+  width: 100%;
+}
+
+.document-type {
+  margin-top: 8px;
+  padding: 8px 32px 8px 10px;
+  font-size: 13px;
+  background-position: right 10px center;
 }
 
 .review-section {
