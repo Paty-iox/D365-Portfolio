@@ -3,9 +3,11 @@
   "contentVersion": "1.0.0.0",
   "parameters": {
     "components_func_contoso_erp_api_name": {
+      "maxLength": 63,
       "metadata": {
-        "description": "Name of the Application Insights component and of its Log Analytics workspace"
+        "description": "Name of the Application Insights component and of its Log Analytics workspace. Letters, digits and hyphens, with a letter or digit at both ends"
       },
+      "minLength": 4,
       "type": "String"
     },
     "demoMachinePassword": {
