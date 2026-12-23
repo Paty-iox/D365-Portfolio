@@ -1,15 +1,28 @@
 using System.Net;
+using System.Reflection;
 using System.Text.Json;
 using System.Xml.Linq;
+using ContosoErpODataApi.Functions;
 using ContosoErpODataApi.Models;
+using Microsoft.Azure.Functions.Worker;
 using Xunit;
 
 namespace ContosoErpODataApi.Tests;
 
-/// <summary>What Dataverse relies on besides the filters: the names, the ids and the number of rows.</summary>
+/// <summary>What Dataverse relies on besides the filters: the key, the names, the ids and the number of rows.</summary>
 public class ServiceTests
 {
     private readonly FakeHost _host = new();
+
+    [Fact]
+    public void EveryFunction_NeedsAKey()
+    {
+        var triggers = typeof(ODataFunctions).Assembly.GetTypes().SelectMany(type => type.GetMethods())
+            .SelectMany(method => method.GetParameters()).SelectMany(parameter => parameter.GetCustomAttributes<HttpTriggerAttribute>()).ToList();
+
+        Assert.NotEmpty(triggers);
+        Assert.All(triggers, trigger => Assert.Equal(AuthorizationLevel.Function, trigger.AuthLevel));
+    }
 
     [Theory]
     [InlineData("VendorMaster", 100)]
