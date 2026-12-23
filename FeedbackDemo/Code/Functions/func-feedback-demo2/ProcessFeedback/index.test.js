@@ -9,10 +9,10 @@ const GERMAN = language('de', 'German');
 // Text Analytics answers with status 200 also when it refuses the text.
 const refusal = (error) => json({ documents: [], errors: [{ id: '1', error }] });
 
-async function run() {
+async function run(feedback = FEEDBACK) {
     const context = { log: Object.assign(jest.fn(), { error: jest.fn(), warn: jest.fn() }) };
     // The clock runs for a minute, so every time limit passes.
-    const [{ reason }] = await Promise.allSettled([processFeedback(context, FEEDBACK), jest.advanceTimersByTimeAsync(60000)]);
+    const [{ reason }] = await Promise.allSettled([processFeedback(context, feedback), jest.advanceTimersByTimeAsync(60000)]);
     if (reason) throw reason;
     return context;
 }
@@ -268,6 +268,36 @@ describe('ProcessFeedback Azure Function', () => {
             const [message] = sentMessages(requests);
             expect(message).toMatchObject({ sentimentCategory: 'Neutral', priority: 'Medium', priorityValue: 100000001, pipelineError: 'Cognitive API returned 503: down' });
             expect(stages(message)).toContain('Pipeline Failure: Failed');
+        });
+
+        test.each([
+            ['Your supervisor was unhelpful', 'Negative'],
+            ['Even the badge looks great', 'Positive'],
+            ['Whatever we asked for, they were useful', 'Positive'],
+            ['The greatest service', 'Positive'],
+            ['A superb box', 'Positive'],
+            ['Superfast delivery', 'Positive'],
+            ['Superior quality', 'Positive'],
+            ['The staff were hateful', 'Negative'],
+            ['It was packed badly', 'Negative']
+        ])('finds the words of the list and their forms in "%s"', async (feedbackText, expected) => {
+            const requests = fakeServices({ sentiment: { status: 503, body: 'down' } });
+
+            await run({ ...FEEDBACK, feedbackText });
+
+            expect(sentMessages(requests)[0].sentimentCategory).toBe(expected);
+        });
+
+        test('looks for the words of the list in the translation', async () => {
+            const requests = fakeServices({
+                language: GERMAN,
+                translation: json([{ translations: [{ text: 'The service was terrible.' }] }]),
+                sentiment: { status: 503, body: 'down' }
+            });
+
+            await run();
+
+            expect(sentMessages(requests)[0].sentimentCategory).toBe('Negative');
         });
 
         test.each([
