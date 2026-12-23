@@ -6,6 +6,9 @@ jest.mock('https');
 
 const GERMAN = language('de', 'German');
 
+// Text Analytics answers with status 200 also when it refuses the text.
+const refusal = (error) => json({ documents: [], errors: [{ id: '1', error }] });
+
 async function run() {
     const context = { log: Object.assign(jest.fn(), { error: jest.fn(), warn: jest.fn() }) };
     // The clock runs for a minute, so every time limit passes.
@@ -165,10 +168,15 @@ describe('ProcessFeedback Azure Function', () => {
             expect(JSON.parse(message.entities).Product).toHaveLength(30);
         });
 
-        test('leaves room in the processing log when several requests return a long error page', async () => {
+        test('leaves room in the processing log when several requests fail with a long text', async () => {
             // Every quote takes two characters in the log.
-            const errorPage = { status: 502, body: '"'.repeat(1000) };
-            const requests = fakeServices({ language: GERMAN, translation: errorPage, keyPhrases: errorPage, entities: errorPage });
+            const text = '"'.repeat(1000);
+            const requests = fakeServices({
+                language: GERMAN,
+                translation: { status: 502, body: text },
+                keyPhrases: { status: 502, body: text },
+                entities: refusal({ code: 'InternalServerError', message: text })
+            });
 
             await run();
 
@@ -265,6 +273,28 @@ describe('ProcessFeedback Azure Function', () => {
             expect(message).not.toHaveProperty('pipelineError');
             expect(stage(message, name)).toMatchObject({ status: 'Failed', error: 'Cognitive API returned 503: down' });
             expect(stages(message).at(-1)).toBe('Auto-Response Generation: Success');
+        });
+
+        test.each([
+            ['language', 'Pipeline Failure'],
+            ['sentiment', 'Pipeline Failure'],
+            ['keyPhrases', 'Key Phrase Extraction'],
+            ['entities', 'Entity Extraction']
+        ])('logs why the text was refused in the %s request', async (service, name) => {
+            const innererror = { code: 'InvalidDocument', message: 'Document text is empty.' };
+            const requests = fakeServices({ [service]: refusal({ code: 'InvalidArgument', message: 'Invalid document in request.', innererror }) });
+
+            await run();
+
+            expect(stage(sentMessages(requests)[0], name)).toMatchObject({ status: 'Failed', error: 'Cognitive API returned an error: Document text is empty.' });
+        });
+
+        test('logs the general message when a refusal has no inner error', async () => {
+            const requests = fakeServices({ sentiment: refusal({ code: 'InternalServerError', message: 'Try again later.' }) });
+
+            await run();
+
+            expect(sentMessages(requests)[0].pipelineError).toBe('Cognitive API returned an error: Try again later.');
         });
 
         test.each([
