@@ -12,6 +12,9 @@ const COLUMN_LENGTH = 2000;
 // The start of an error text is enough. The processing log can get several of them and has little room.
 const ERROR_TEXT_LENGTH = 150;
 
+// Language detection and Translator have different codes for these languages.
+const TRANSLATOR_CODES = { zh_chs: 'zh-Hans', zh_cht: 'zh-Hant', no: 'nb', tl: 'fil', dgo: 'doi' };
+
 // TODO: add dead letter queue handling for failed messages
 
 module.exports = async function (context, mySbMsg) {
@@ -153,7 +156,7 @@ async function detectLanguage(text, context) {
 async function translateText(text, fromLanguage, context) {
     const apiKey = process.env.TRANSLATOR_KEY || process.env.COGNITIVE_KEY;
     const region = process.env.TRANSLATOR_REGION || 'eastus';
-    const url = `https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&from=${fromLanguage}&to=en`;
+    const url = `https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&from=${TRANSLATOR_CODES[fromLanguage] || fromLanguage}&to=en`;
     const requestBody = JSON.stringify([{ text: text }]);
 
     try {
