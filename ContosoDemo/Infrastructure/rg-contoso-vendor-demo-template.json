@@ -38,18 +38,6 @@
     "sites_func_contoso_erp_api_name": {
       "type": "String"
     },
-    "sqlAdministratorLogin": {
-      "metadata": {
-        "description": "SQL login that administers the database server. An existing server keeps the login it was created with"
-      },
-      "type": "String"
-    },
-    "sqlAdministratorPassword": {
-      "metadata": {
-        "description": "Password of this SQL login"
-      },
-      "type": "SecureString"
-    },
     "sqlClientIpAddress": {
       "metadata": {
         "description": "IP address that can reach the database server to set up the database, for example 203.0.113.10"
@@ -65,6 +53,16 @@
     "sqlEntraAdministratorObjectId": {
       "metadata": {
         "description": "Object id of this user or group"
+      },
+      "type": "String"
+    },
+    "sqlEntraAdministratorType": {
+      "allowedValues": [
+        "User",
+        "Group"
+      ],
+      "metadata": {
+        "description": "Whether this is a user or a group"
       },
       "type": "String"
     },
@@ -187,12 +185,18 @@
       "type": "Microsoft.OperationalInsights/workspaces"
     },
     {
-      "apiVersion": "2024-05-01-preview",
+      "apiVersion": "2025-01-01",
       "location": "australiaeast",
       "name": "[parameters('servers_sql_contoso_demo_abc123_name')]",
       "properties": {
-        "administratorLogin": "[parameters('sqlAdministratorLogin')]",
-        "administratorLoginPassword": "[parameters('sqlAdministratorPassword')]",
+        "administrators": {
+          "administratorType": "ActiveDirectory",
+          "azureADOnlyAuthentication": true,
+          "login": "[parameters('sqlEntraAdministratorName')]",
+          "principalType": "[parameters('sqlEntraAdministratorType')]",
+          "sid": "[parameters('sqlEntraAdministratorObjectId')]",
+          "tenantId": "[subscription().tenantId]"
+        },
         "minimalTlsVersion": "1.2",
         "publicNetworkAccess": "Enabled",
         "restrictOutboundNetworkAccess": "Disabled",
@@ -361,20 +365,6 @@
         "privateLinkServiceNetworkPolicies": "Enabled"
       },
       "type": "Microsoft.Network/virtualNetworks/subnets"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/ActiveDirectory')]",
-      "properties": {
-        "administratorType": "ActiveDirectory",
-        "login": "[parameters('sqlEntraAdministratorName')]",
-        "sid": "[parameters('sqlEntraAdministratorObjectId')]",
-        "tenantId": "[subscription().tenantId]"
-      },
-      "type": "Microsoft.Sql/servers/administrators"
     },
     {
       "apiVersion": "2024-05-01-preview",
