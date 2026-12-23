@@ -131,6 +131,17 @@ describe('ProcessFeedback Azure Function', () => {
         });
 
         test.each([
+            ['zh_chs', 'zh-Hans'], ['zh_cht', 'zh-Hant'], ['no', 'nb'], ['tl', 'fil'], ['dgo', 'doi'], ['de', 'de']
+        ])('asks for a translation of feedback in %s with the code %s', async (detected, expected) => {
+            const requests = fakeServices({ language: language(detected, 'Name of the language') });
+
+            await run();
+
+            const { searchParams } = new URL(requests.find(({ service }) => service === 'translation').options.path, 'https://translator.example.com');
+            expect(searchParams.get('from')).toBe(expected);
+        });
+
+        test.each([
             ['refuses the key', { status: 401, body: '{"error":{"code":401000}}' }, 'Translator API returned 401: {"error":{"code":401000}}'],
             ['cannot be reached', { error: 'getaddrinfo ENOTFOUND' }, 'getaddrinfo ENOTFOUND'],
             ['does not answer in time', { silent: true }, 'Translator API did not answer in time'],
