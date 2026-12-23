@@ -1,0 +1,18 @@
+{
+  "name": "feedbackdemo-functions",
+  "version": "1.0.0",
+  "description": "Azure Functions for Feedback Demo - Feedback Analysis, Trends, Daily Report",
+  "scripts": {
+    "start": "func start",
+    "test": "jest"
+  },
+  "devDependencies": {
+    "jest": "^29.7.0"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "jest": {
+    "globalSetup": "./jest.globalSetup.js"
+  }
+}
