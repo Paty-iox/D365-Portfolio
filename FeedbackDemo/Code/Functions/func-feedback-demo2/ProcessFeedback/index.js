@@ -391,11 +391,17 @@ function createSasToken(uri, keyName, key) {
 }
 
 function basicSentiment(text) {
-    const lowerText = text.toLowerCase();
-    // A word counts with every ending, such as "greatest" and "hated". "super" and "bad" need the
-    // word boundary, because they are also the start of words such as "supervisor" and "badge".
-    const positiveWords = ['great', 'excellent', 'amazing', 'love', 'fantastic', 'wonderful', 'awesome', 'super\\b', 'superb', 'superfast', 'superior', 'useful', 'helpful'];
-    const negativeWords = ['bad\\b', 'badly', 'terrible', 'awful', 'hate', 'worst', 'poor', 'disappointed', 'frustrated', 'angry', 'useless', 'unhelpful'];
+    // A word counts with every ending, such as "greatest" and "hated". Some entries say more than the start of a word,
+    // because "supervisor", "badge" and "your superior" say nothing, and "greatly disappointed" is not great.
+    const positiveWords = ['great(?!ly disappoint)', 'excellent', 'amazing', 'love', 'fantastic', 'wonderful', 'awesome', 'super\\b', 'superb', 'superfast', 'superior (?:product|quality|service)', 'useful', 'helpful'];
+    const negativeWords = ['bad\\b', 'badly', 'terribl', 'awful', 'hate', 'worst', 'poor', 'disappoint(?:ed|ing|ment)', 'frustrat', 'angry', 'useless', 'unhelpful'];
+
+    // "couldn't love it more", "should not be so frustrating" and "never been so disappointed" are not negations.
+    const not = "(?<!ould ?)(?:\\b(?:not|never(?! +(?:been +)?(?:as|so|that)\\b))|n['’]t)(?: +(?:an?|all|always|as|at|awfully|be|been|particularly|really|so|super|terribly|that|the|too|very))* +";
+    // "not very helpful" counts as "unhelpful". "not that bad" and "no frustration" do not count, but "Oh no awful service" does.
+    const notPositive = new RegExp(`(?:\\bno(?: +longer)? +|${not})(?:${positiveWords.join('|')})`, 'g');
+    const notNegative = new RegExp(`(?:\\bno +(?=disappointment|frustration)|${not})(?:${negativeWords.join('|')})`, 'g');
+    const lowerText = text.toLowerCase().replace(notPositive, ' unhelpful ').replace(notNegative, ' ');
     const isInText = (word) => new RegExp(`\\b${word}`).test(lowerText);
 
     let positiveCount = positiveWords.filter(isInText).length;
