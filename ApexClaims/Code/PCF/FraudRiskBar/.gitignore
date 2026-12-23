@@ -17,3 +17,6 @@ FraudRiskBar/generated/
 
 # Misc
 nul
+
+# pcf-scripts writes its user settings here on macOS and Linux
+~/

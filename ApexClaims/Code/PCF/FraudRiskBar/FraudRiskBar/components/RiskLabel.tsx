@@ -18,16 +18,14 @@ export const RiskLabel: React.FC<RiskLabelProps> = ({ riskLevel, visible }) => {
         borderRadius: "9999px",
         fontSize: "12px",
         fontWeight: 600,
-        color: riskLevel.primaryColor,
+        color: riskLevel.textColor,
         backgroundColor: riskLevel.backgroundColor,
         border: `1px solid ${riskLevel.primaryColor}20`
     };
 
     return (
         <div className="fraud-risk-label-container">
-            <span style={labelStyle} role="status" aria-live="polite">
-                {riskLevel.label}
-            </span>
+            <span style={labelStyle}>{riskLevel.label}</span>
         </div>
     );
 };

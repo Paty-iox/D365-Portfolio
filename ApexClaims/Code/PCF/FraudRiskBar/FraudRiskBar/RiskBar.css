@@ -20,12 +20,7 @@
     will-change: width;
 }
 
-/* Marker styles */
-.fraud-risk-marker {
-    will-change: left;
-}
-
-/* Critical pulse animation */
+/* Critical pulse animation. It stops by itself, as WCAG 2.2.2 asks. */
 @keyframes pulse-glow {
     0%, 100% {
         box-shadow:
@@ -40,7 +35,7 @@
 }
 
 .fraud-risk-bar.critical .fraud-risk-track {
-    animation: pulse-glow 2s ease-in-out infinite;
+    animation: pulse-glow 2s ease-in-out 2;
 }
 
 /* Label container */
@@ -67,7 +62,7 @@
 }
 
 /* High contrast mode support */
-@media (prefers-contrast: high) {
+@media (prefers-contrast: more) {
     .fraud-risk-track {
         border: 2px solid currentColor;
     }
@@ -75,42 +70,26 @@
     .fraud-risk-fill {
         border: 1px solid currentColor;
     }
+}
 
-    .fraud-risk-marker {
-        background-color: currentColor !important;
+/* Windows contrast themes replace all colors, so the bar needs its own */
+@media (forced-colors: active) {
+    .fraud-risk-track {
+        border: 1px solid CanvasText;
+    }
+
+    .fraud-risk-fill {
+        forced-color-adjust: none;
+        background-color: Highlight !important;
     }
 }
 
 /* Reduced motion support */
 @media (prefers-reduced-motion: reduce) {
-    .fraud-risk-fill,
-    .fraud-risk-marker {
-        transition: none !important;
-    }
-
     .fraud-risk-bar.critical .fraud-risk-track {
         animation: none;
         box-shadow:
             inset 0 1px 3px rgba(0, 0, 0, 0.1),
             0 0 10px 2px rgba(239, 68, 68, 0.4);
-    }
-
-    @keyframes pulse-glow {
-        0%, 100% {
-            box-shadow:
-                inset 0 1px 3px rgba(0, 0, 0, 0.1),
-                0 0 10px 2px rgba(239, 68, 68, 0.4);
-        }
-    }
-}
-
-/* Dark mode support (if container has dark theme) */
-@media (prefers-color-scheme: dark) {
-    .fraud-risk-bar[data-theme="dark"] {
-        color: #F3F4F6;
-    }
-
-    .fraud-risk-bar[data-theme="dark"] .fraud-risk-track {
-        box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.3);
     }
 }

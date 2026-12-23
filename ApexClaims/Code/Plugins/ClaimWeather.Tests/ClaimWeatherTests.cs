@@ -28,6 +28,8 @@ namespace ApexClaims.Plugins.Tests
             _traceMock = new Mock<ITracingService>();
             _serviceProviderMock = new Mock<IServiceProvider>();
 
+            _contextMock.Setup(c => c.PreEntityImages).Returns(new EntityImageCollection());
+
             _serviceFactoryMock
                 .Setup(f => f.CreateOrganizationService(It.IsAny<Guid?>()))
                 .Returns(_serviceMock.Object);
@@ -57,7 +59,7 @@ namespace ApexClaims.Plugins.Tests
             plugin.Execute(_serviceProviderMock.Object);
 
             // Assert
-            _serviceMock.Verify(s => s.Update(It.IsAny<Entity>()), Times.Never);
+            _serviceMock.Verify(s => s.Execute(It.IsAny<OrganizationRequest>()), Times.Never);
             _traceMock.Verify(t => t.Trace(It.Is<string>(msg => msg.Contains("Wrong entity")), It.IsAny<object[]>()), Times.Once);
         }
 
@@ -75,7 +77,7 @@ namespace ApexClaims.Plugins.Tests
             plugin.Execute(_serviceProviderMock.Object);
 
             // Assert
-            _serviceMock.Verify(s => s.Update(It.IsAny<Entity>()), Times.Never);
+            _serviceMock.Verify(s => s.Execute(It.IsAny<OrganizationRequest>()), Times.Never);
             _traceMock.Verify(t => t.Trace(It.Is<string>(msg => msg.Contains("Wrong message")), It.IsAny<object[]>()), Times.Once);
         }
 
@@ -93,7 +95,7 @@ namespace ApexClaims.Plugins.Tests
             plugin.Execute(_serviceProviderMock.Object);
 
             // Assert
-            _serviceMock.Verify(s => s.Update(It.IsAny<Entity>()), Times.Never);
+            _serviceMock.Verify(s => s.Execute(It.IsAny<OrganizationRequest>()), Times.Never);
             _traceMock.Verify(t => t.Trace(It.Is<string>(msg => msg.Contains("No target")), It.IsAny<object[]>()), Times.Once);
         }
 
@@ -118,7 +120,7 @@ namespace ApexClaims.Plugins.Tests
             plugin.Execute(_serviceProviderMock.Object);
 
             // Assert
-            _serviceMock.Verify(s => s.Update(It.IsAny<Entity>()), Times.Never);
+            _serviceMock.Verify(s => s.Execute(It.IsAny<OrganizationRequest>()), Times.Never);
             _traceMock.Verify(t => t.Trace(It.Is<string>(msg => msg.Contains("No relevant fields")), It.IsAny<object[]>()), Times.Once);
         }
 
@@ -149,7 +151,7 @@ namespace ApexClaims.Plugins.Tests
             plugin.Execute(_serviceProviderMock.Object);
 
             // Assert
-            _serviceMock.Verify(s => s.Update(It.IsAny<Entity>()), Times.Never);
+            _serviceMock.Verify(s => s.Execute(It.IsAny<OrganizationRequest>()), Times.Never);
             _traceMock.Verify(t => t.Trace(It.Is<string>(msg => msg.Contains("Missing coordinates")), It.IsAny<object[]>()), Times.Once);
         }
 
@@ -184,7 +186,7 @@ namespace ApexClaims.Plugins.Tests
             plugin.Execute(_serviceProviderMock.Object);
 
             // Assert
-            _serviceMock.Verify(s => s.Update(It.IsAny<Entity>()), Times.Never);
+            _serviceMock.Verify(s => s.Execute(It.IsAny<OrganizationRequest>()), Times.Never);
             _traceMock.Verify(t => t.Trace(It.Is<string>(msg => msg.Contains("Missing incident date")), It.IsAny<object[]>()), Times.Once);
         }
 
@@ -219,7 +221,7 @@ namespace ApexClaims.Plugins.Tests
             plugin.Execute(_serviceProviderMock.Object);
 
             // Assert
-            _serviceMock.Verify(s => s.Update(It.IsAny<Entity>()), Times.Never);
+            _serviceMock.Verify(s => s.Execute(It.IsAny<OrganizationRequest>()), Times.Never);
             _traceMock.Verify(t => t.Trace(It.Is<string>(msg => msg.Contains("future")), It.IsAny<object[]>()), Times.Once);
         }
 
@@ -254,7 +256,7 @@ namespace ApexClaims.Plugins.Tests
             plugin.Execute(_serviceProviderMock.Object);
 
             // Assert
-            _serviceMock.Verify(s => s.Update(It.IsAny<Entity>()), Times.Never);
+            _serviceMock.Verify(s => s.Execute(It.IsAny<OrganizationRequest>()), Times.Never);
             _traceMock.Verify(t => t.Trace(It.Is<string>(msg => msg.Contains("Invalid coordinate")), It.IsAny<object[]>()), Times.Once);
         }
 
@@ -294,7 +296,7 @@ namespace ApexClaims.Plugins.Tests
             plugin.Execute(_serviceProviderMock.Object);
 
             // Assert
-            _serviceMock.Verify(s => s.Update(It.IsAny<Entity>()), Times.Never);
+            _serviceMock.Verify(s => s.Execute(It.IsAny<OrganizationRequest>()), Times.Never);
             _traceMock.Verify(t => t.Trace(It.Is<string>(msg => msg.Contains("must be configured")), It.IsAny<object[]>()), Times.Once);
         }
 

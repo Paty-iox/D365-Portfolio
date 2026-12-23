@@ -61,41 +61,64 @@ const previousPeriod = await fetchStatsForPeriod(previousStart, previousEnd);
 
 ### Retry & Resilience Pattern
 
-Both `ClaimGeocoder` and `ClaimWeather` plugins implement consistent retry logic:
+Both `ClaimGeocoder` and `ClaimWeather` call their function through `Shared/FunctionClient.cs`. It makes one attempt of at most 15 seconds and leaves repeating it to Dataverse:
 
 ```csharp
-private const int MaxRetries = 3;
-private const int BaseRetryDelayMs = 500;
-
-// Exponential backoff: 500ms, 1000ms, 2000ms
-int delayMs = BaseRetryDelayMs * (int)Math.Pow(2, attempt - 1);
+throw new InvalidPluginExecutionException(OperationStatus.Retry, errorCode, message);
 ```
 
+The asynchronous service then runs the job again. After four failed attempts, the job ends as failed.
+
 **Transient errors that trigger retry:**
-- `WebExceptionStatus.Timeout`
-- `WebExceptionStatus.ConnectFailure`
-- `WebExceptionStatus.NameResolutionFailure`
-- HTTP 5xx status codes
+- No complete answer within 15 seconds
+- Connection, name resolution and certificate errors
+- HTTP 408, 429 and 5xx status codes
+
+**Errors that fail the job at once:**
+- Any other HTTP error, such as 401 for a wrong key
+- An answer that is not the expected JSON
+- A function URL that does not start with `https://`
 
 ---
 
 ## Idempotency Patterns
 
 ### ClaimGeocoder
-- Checks if location field actually changed before processing
-- Clears coordinates if location is empty (consistent state)
-- Updates only if coordinates differ from existing values
+- Runs only when the location is part of the save
+- Clears the coordinates of the old location if the location was emptied, the new one has no match or the lookup fails. The pre-image tells which coordinates are old. Without it they are only cleared if the location was emptied
+- Keeps coordinates that came with the save or later. If only one of the two is new, a match replaces both, and without a match both stay
+- Reads the claim again before writing: writes a match only if it differs and the claim still has the location that was looked up
+- Writes only if nobody has saved the claim since then, and otherwise reads and decides again
+- Clears nothing if the location was replaced again during the job, because the job of that save looks the new one up
+- Runs again before it clears old coordinates, if a location was entered after the job had found none
 
 ### ClaimWeather
 - Validates coordinates exist before API call
-- Compares new weather conditions with existing before updating
 - Skips future dates (no forecast data available)
+- Clears the old weather after a change of place or day if the claim now has no usable place or date, or the lookup finds nothing or fails. The pre-image tells which weather is old, and without it nothing is cleared, as on a claim that had no coordinates or no incident date before
+- Keeps weather that came with the save or later
+- Reads the claim again before writing: writes a result only if it differs and the claim still has the place and day that were looked up
+- Writes only if nobody has saved the claim since then, and otherwise reads and decides again
+- Clears nothing if the place or day was replaced again during the job, because the job of that save looks the new ones up
+- Runs again before it clears old weather, if place and date were completed after the job had found them incomplete
+
+---
+
+## ContosoDemo OData API
+
+### Compliance Registry
+
+**Location:** `ContosoDemo/Code/ContosoErpODataApi/Services/ComplianceDataService.cs`
+
+**Demo Behavior:** Returns a fixed list of 14 registry records (SAM.gov status, debarment, OSHA violations)
+
+**Production Swap:** Read the records from the real sources in `IComplianceDataService`. Keep the column names, because the virtual table is mapped to them.
 
 ---
 
 ## Environment Variable Configuration
 
-All secrets are externalized via Dataverse Environment Variables:
+The components read their URLs and keys from Dataverse Environment Variables:
 
 | Component | Variable | Purpose |
 |-----------|----------|---------|
@@ -103,12 +126,15 @@ All secrets are externalized via Dataverse Environment Variables:
 | ClaimGeocoder | `new_geocodeapikey` | Function key |
 | ClaimWeather | `new_weatherapiurl` | Azure Function URL |
 | ClaimWeather | `new_weatherapikey` | Function key |
+| Claim intake flow | `new_FraudDetectionApiUrl` | Azure Function URL |
+| Claim intake flow | `new_frauddetectionapikey` | Function key |
 | Web Resources | `new_azuremapskey` | Azure Maps key |
 
 **Production Setup:**
 1. Create Environment Variable Definitions in Dataverse solution
 2. Set Environment Variable Values per environment (dev/test/prod)
 3. Never hardcode secrets in code
+4. Everyone who can read environment variables can read these keys, because they are stored as plain text. Replace the function keys with a managed identity, which Dataverse plugins support
 
 ---
 

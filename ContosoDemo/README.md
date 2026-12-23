@@ -3,23 +3,46 @@
 
 Vendor risk assessment and compliance management with multi-factor scoring, bulk validation, and ERP integration via virtual tables.
 
-Risk scoring uses configurable weights/thresholds from contoso_apiconfig. Virtual tables connect to Azure SQL via OData v4.
+Risk scoring uses configurable weights/thresholds from contoso_apiconfig. Virtual tables connect via OData v4: the ERP vendors come from Azure SQL, the compliance registry is a fixed demo list in the OData API.
 
-## Dataverse Plugins (C# .NET 4.6.2)
+## Dataverse Plugins (C# .NET Framework 4.8)
 
 | Plugin | Message |
 |--------|---------|
 | CalculateVendorRiskScorePlugin | contoso_CalculateVendorRiskScore |
 | BulkComplianceCheckPlugin | contoso_BulkComplianceCheck |
 
+.NET Framework 4.8 plugins need Dataverse build 9.2.26092 or later (Message Center post MC1515315).
+
+**Privileges:** Both APIs only read data and run as the caller, so table permissions decide who gets a result, and `ExecutePrivilegeName` is left empty. Callers need read access to all vendors and risk assessments (organization level, because users own these records), and to compliance records, API Config and both virtual tables. With less access to vendors, the bulk check reports vendors of other people as not found, and the risk score stops for them with a general message. With less access to risk assessments, the risk score misses the earlier ones that other people own.
+
+**Risk score:** 0 to 100, where a high score means a high risk: Low below 40, Medium from 40, High from 60, Critical from 80 (default thresholds). The FDD describes the scale the other way round, and its thresholds (Low 80, Medium 60, High 40) are refused. The previous score, its category and the change are only filled in when `IncludeHistoricalTrend` is true.
+
+**Bulk check:** Up to 100 vendors per call. `CheckTypes` takes any of DocumentExpiry, SAMStatus, Debarment, OSHAViolations and ERPStatus, and runs every enabled check when it is left out. The SAM check goes by the status in the registry. It returns the SAM expiry date as well, but does not compare it with today.
+
+**Two records for one vendor:** A vendor counts as debarred in both APIs when any of its records in the compliance registry says so. Everything else, such as the SAM status or the ERP status, comes from one of its records.
+
+**Settings:** Missing settings use the built-in defaults. Two active API Config records of one type, or a record with settings that cannot be read or used, stop the call with a message that names the problem.
+
+**Failed lookups:** When a virtual table cannot be read, both APIs stop with a message that asks to try again, because a plugin must not carry on after a failed Dataverse call. The FDD (BCC-FD07) describes failed checks per vendor instead. The risk score answers with HTTP 503, so a cloud flow with the default retry policy repeats the call by itself. The bulk check does not, because its Copilot flow has to answer the agent within 100 seconds.
+
+**Outputs:** The code also sets `ConfigSource` and `ConfigWarning` (both APIs) and `RequestedCount`, `ProcessedCount`, `FailFastTriggered` and `SkippedVendorIds` (bulk check). Solution 1.0.0.4 has no response properties for these, so callers do not receive them yet.
+
+**Known limits:**
+- Expiry dates are stored in UTC. For users east of Greenwich the stored day is the day before, so a document can count as expired, or as expiring soon, up to a day early. Changing the behavior of `contoso_expirationdate` to Date Only solves it for dates entered afterwards. Dataverse allows that change only once per column, and the dates already stored have to be converted separately.
+- The demo ERP database pauses when it is idle. The first call after a pause can fail and ask to try again in a minute.
+- The document flow (ProcessVendorComplianceDocument) has no failure branch. When the risk score still cannot be calculated after the repeats, the run stops before it creates the risk assessment, sets the vendor's risk category, completes the document record and sends the e-mail.
+- The Copilot flow (Copilot-RunBulkComplianceCheck) has no failure branch either. When the bulk check stops, the agent gets no answer. The message is in the run history of the flow.
+- The assembly uses Newtonsoft.Json 13 without including it, and relies on the copy that Dataverse loads. A plug-in package would include it, but needs a new registration.
+
 ## Azure Functions (.NET 8 Isolated)
 
 | Function | Trigger |
 |----------|---------|
-| GetVendorMaster | HTTP (OData) |
-| GetVendorMasterById | HTTP (OData) |
-| GetComplianceRegistry | HTTP (OData) |
-| GetComplianceRegistryById | HTTP (OData) |
+| GetVendors | HTTP (OData) |
+| GetVendorById | HTTP (OData) |
+| GetComplianceRecords | HTTP (OData) |
+| GetComplianceById | HTTP (OData) |
 | GetMetadata | HTTP (OData $metadata) |
 
 ## Dataverse Tables
@@ -43,15 +66,20 @@ Risk scoring uses configurable weights/thresholds from contoso_apiconfig. Virtua
 
 ## Deployment
 
+Run these in this folder:
+
 ```bash
 # Azure Functions
-cd Code/ContosoErpODataApi && func azure functionapp publish <function-app-name>
+(cd Code/ContosoErpODataApi && func azure functionapp publish <function-app-name>)
 
-# Dataverse Plugins
-pac plugin push --solution ContosoVendorDemo
+# Dataverse Plugins: update the registered assembly (its id is shown in the Plug-in Registration Tool)
+(cd Code/Contoso.VendorRisk.Plugins && dotnet build -c Release &&
+  pac plugin push --pluginId <assembly-id> --pluginFile bin/Release/net48/Contoso.VendorRisk.Plugins.dll --type Assembly)
 ```
 
-Solution file: `Solutions/ContosoVendorDemo_1_0_0_4.zip`
+After an update, calculate one risk score and run one bulk check for two vendors, to see that both settings records are accepted and both virtual tables answer.
+
+Solution file: `Solutions/ContosoVendorDemo_1_0_0_4.zip`. It contains plugin version 1.0.0.0, so import it first, and update the assembly after every import.
 
 ## Documentation
 

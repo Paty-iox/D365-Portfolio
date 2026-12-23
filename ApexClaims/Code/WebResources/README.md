@@ -4,39 +4,55 @@ This folder contains web resources for displaying an Azure Maps view of the inci
 
 ## Files
 
-| File | Type | Description |
-|------|------|-------------|
-| new_ClaimLocationMap.html | HTML | Azure Maps iframe showing incident location |
-| new_ClaimFormScripts.js | JavaScript | Form event handlers for map integration |
+| File | Web resource name | Type | Description |
+|------|-------------------|------|-------------|
+| new_ClaimLocationMap.html | new_new_ClaimLocationMap | HTML | Azure Maps page showing incident location |
+| new_ClaimFormScripts.js | new_ClaimFormScripts | JavaScript | Claim form event handlers for the map |
+| scripts/new_policy_form.js | new_polic_form | JavaScript | Policy form event handlers for the policy name |
+
+The forms in the solution refer to the web resource names above, so keep them when you upload a file. Upload the map page and the claim form script together: each needs the current version of the other.
 
 ## Deployment Steps
 
 ### Step 1: Upload Web Resources
 
+`upload-webresources.ps1` creates or updates all three files in a development environment and publishes them. It needs PowerShell 7 and version 2.17.0 or later of the `Az.Accounts` module:
+
+```powershell
+Connect-AzAccount
+./upload-webresources.ps1 -EnvironmentUrl https://yourorg.crm.dynamics.com
+```
+
+Files that the script creates are not part of DEMOSOLUTION yet. Add them there with **Add existing** → **More** → **Web resource**.
+
+To do it by hand instead:
+
 1. Go to [make.powerapps.com](https://make.powerapps.com)
 2. Select your environment (DeveloperDEMO)
 3. Navigate to **Solutions** → **DEMOSOLUTION**
-4. Click **+ New** → **More** → **Web resource**
+4. When the web resource is already there, open it, choose the new file and click **Save**. Otherwise click **+ New** → **More** → **Web resource** and fill in the fields below. The portal puts the prefix `new_` in front of the name, so enter the name without it
+
+If you imported the managed solution from this repository, DEMOSOLUTION cannot be edited. Use the script, or create your own unmanaged solution, add the three web resources to it with **Add existing** → **More** → **Web resource**, and update them there. The claim and policy forms in DEMOSOLUTION already have the map and the handlers, so steps 2 and 3 are only needed for another form. To change a form, add its table to your own solution too.
 
 #### Upload HTML Web Resource
 | Field | Value |
 |-------|-------|
 | Display name | Claim Location Map |
-| Name | new_ClaimLocationMap |
+| Name | new_ClaimLocationMap (saved as new_new_ClaimLocationMap) |
 | Type | Webpage (HTML) |
 | Upload file | new_ClaimLocationMap.html |
 
 Click **Save**.
 
-#### Upload JavaScript Web Resource
-| Field | Value |
-|-------|-------|
-| Display name | Claim Form Scripts |
-| Name | new_ClaimFormScripts |
-| Type | Script (JScript) |
-| Upload file | new_ClaimFormScripts.js |
+#### Upload JavaScript Web Resources
+| Field | Claim form | Policy form |
+|-------|------------|-------------|
+| Display name | Claim Form Scripts | Policy Form Script |
+| Name | ClaimFormScripts (saved as new_ClaimFormScripts) | polic_form (saved as new_polic_form) |
+| Type | JavaScript (JS) | JavaScript (JS) |
+| Upload file | new_ClaimFormScripts.js | scripts/new_policy_form.js |
 
-Click **Save**.
+Click **Save** for each, then **Publish all customizations**.
 
 ### Step 2: Add Map to Claim Form
 
@@ -52,7 +68,7 @@ Click **Save**.
 #### Add the HTML Web Resource
 1. With the section selected, click **+ Component**
 2. Select **HTML web resource (iframe)** (under "More components" if not visible)
-3. Select **new_ClaimLocationMap**
+3. Select **new_new_ClaimLocationMap**
 4. Configure:
    | Setting | Value |
    |---------|-------|
@@ -94,6 +110,17 @@ Click **Save**.
 
 4. Repeat for **new_incidentlongitude** field
 
+#### Policy Form
+On the **Main** form of the **Policy** table, add the library **new_polic_form** and an **On Load** handler:
+
+| Field | Value |
+|-------|-------|
+| Library | new_polic_form |
+| Function | InsureClaimPro.Policy.onLoad |
+| Pass execution context | Checked |
+
+The script registers its own On Change handlers.
+
 ### Step 4: Save and Publish
 
 1. Click **Save**
@@ -107,12 +134,21 @@ Click **Save**.
 4. Verify the map displays with a red pin at the location
 5. Create a new claim with an incident location
 6. Save the record
-7. Verify coordinates are populated (by plugin) and map updates
+7. Refresh the record after about a minute and verify that the plugin has filled in the coordinates and the map shows them
+
+The scripts and the map page also have unit tests, which run against a fake form in Node:
+
+```bash
+npm install
+npm run lint
+npm run typecheck
+npm test
+```
 
 ## Configuration
 
 ### Azure Maps Key
-The key is not stored in the HTML file. `new_ClaimFormScripts.js` reads it at runtime from the Dataverse environment variable `new_azuremapskey` and passes it to the map with `postMessage`.
+The key is not stored in the HTML file. The map page reads it at runtime from the Dataverse environment variable `new_azuremapskey` as the signed-in user. It uses the current value, or the default value when no current value is set.
 
 To set or change the key, update the environment variable value in the solution. See [config.example.md](./config.example.md).
 
@@ -125,14 +161,39 @@ The JavaScript expects the web resource control to be named `WebResource_ClaimLo
 
 ## Troubleshooting
 
-### Map not showing
+### The form says "The map could not be shown"
+- The form script did not reach the map page. Refresh the page
+- If it happens every time and the map stays on "Loading Map", uncheck "Restrict cross-frame scripting" on the web resource. With it, the form script cannot reach the page and the page's own script does not run
+
+### Map stays on "Loading Map"
+- Upload the map page and the claim form script again, together, and publish both
+- Ensure web resource control name matches: `WebResource_ClaimLocationMap`
+- Verify the OnLoad event is configured with "Pass execution context" checked
+- Uncheck "Restrict cross-frame scripting" on the web resource
+
+### Map shows "Not On The Map Yet"
+- The claim has an address but no coordinates. The plugin adds them after the save, usually within a minute, so refresh the record
+- If they stay empty, the address was not found, `new_geocodeapiurl` or `new_geocodeapikey` has no value, or the plugin failed: check the address, the two variables and the claim's system jobs. Afterwards, change the incident location and save, because correcting a variable or the function does not start the lookup again
+- If the claim already has coordinates, check that the latitude and longitude columns are on the form
+
+### Map shows "Map Not Set Up"
+- Set a value for the environment variable `new_azuremapskey`
+- Verify the user can read environment variable definitions and values
+
+### Map shows "Map Not Available"
 - Check browser console (F12) for errors
 - Verify Azure Maps key is valid
-- Ensure web resource control name matches: `WebResource_ClaimLocationMap`
+- Verify the user can read environment variable definitions and values
 
 ### Map shows "No Location Set"
-- Verify the claim has latitude and longitude values
-- Check that the coordinate fields are not hidden or have null values
+- The claim has neither an address nor coordinates. Enter the incident location, save, and refresh the record after about a minute
+- If it has them, check that the columns for the incident location, latitude and longitude are on the form. Hidden columns work too
+- If they are on the form, upload the map page and the claim form script again, together, and publish both
+
+### The pin shows an old address, or a new address at the old position
+- After a change of address, the old coordinates stay on the form until the plugin has replaced them and the record is refreshed. Until then, the pin keeps the old address
+- A claim that is opened, or saved a second time, while the plugin is still working can show the new address at the old position
+- Open the claim again after about a minute. A refresh is not enough when the new address has the same coordinates. If the pin is still wrong, check the claim's system jobs, the geocoding variables, and the pre-image of the geocoder's Update step
 
 ### Map not updating when coordinates change
 - Verify OnChange events are configured for both lat and lon fields
@@ -147,10 +208,12 @@ The JavaScript expects the web resource control to be named `WebResource_ClaimLo
 
 ```
 Code/WebResources/
-├── new_ClaimLocationMap.html    # Azure Maps iframe
-├── new_ClaimFormScripts.js      # Form event handlers
+├── new_ClaimLocationMap.html    # Azure Maps page
+├── new_ClaimFormScripts.js      # Claim form script
 ├── scripts/
 │   └── new_policy_form.js       # Policy form script
+├── tests/                       # Unit tests (Jest)
+├── package.json                 # Lint, type check and test commands
 ├── upload-webresources.ps1      # Upload helper
 ├── config.example.md            # Environment variable setup
 └── README.md                    # This file
