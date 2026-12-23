@@ -18,4 +18,4 @@ PCF control with React/TypeScript.
 
 ## Consequence
 
-Bundle ~180 KB; theming tied to default UCI palette.
+Bundle ~140 KB; theming tied to default UCI palette.

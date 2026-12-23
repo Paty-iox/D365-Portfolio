@@ -14,7 +14,7 @@ Asynchronous Post-Operation execution.
 
 - Sync blocks saves; users lose data if API unavailable
 - Async saves immediately, geocoding happens in background
-- Built-in retry handles transient failures
+- Built-in retry handles transient failures when the plugin throws with `OperationStatus.Retry`
 
 ## Consequence
 
