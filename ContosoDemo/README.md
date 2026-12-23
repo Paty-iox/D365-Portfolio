@@ -14,13 +14,13 @@ Risk scoring uses configurable weights/thresholds from contoso_apiconfig. Virtua
 
 .NET Framework 4.8 plugins need Dataverse build 9.2.26092 or later (Message Center post MC1515315).
 
-**Privileges:** Both APIs only read data and run as the caller, so table permissions decide who gets a result, and `ExecutePrivilegeName` is left empty. Callers need read access to all vendors and risk assessments (organization level, because users own these records), and to compliance records, API Config and both virtual tables. With less, the bulk check reports vendors of other people as not found, and the risk score misses their earlier assessments.
+**Privileges:** Both APIs only read data and run as the caller, so table permissions decide who gets a result, and `ExecutePrivilegeName` is left empty. Callers need read access to all vendors and risk assessments (organization level, because users own these records), and to compliance records, API Config and both virtual tables. With less access to vendors, the bulk check reports vendors of other people as not found, and the risk score stops for them with a general message. With less access to risk assessments, the risk score misses the earlier ones that other people own.
 
 **Risk score:** 0 to 100, where a high score means a high risk: Low below 40, Medium from 40, High from 60, Critical from 80 (default thresholds). The FDD describes the scale the other way round, and its thresholds (Low 80, Medium 60, High 40) are refused. The previous score, its category and the change are only filled in when `IncludeHistoricalTrend` is true.
 
 **Bulk check:** Up to 100 vendors per call. `CheckTypes` takes any of DocumentExpiry, SAMStatus, Debarment, OSHAViolations and ERPStatus, and runs every enabled check when it is left out. The SAM check goes by the status in the registry. It returns the SAM expiry date as well, but does not compare it with today.
 
-**Debarment:** A vendor counts as debarred in both APIs when any of its records in the compliance registry says so.
+**Two records for one vendor:** A vendor counts as debarred in both APIs when any of its records in the compliance registry says so. Everything else, such as the SAM status or the ERP status, comes from one of its records.
 
 **Settings:** Missing settings use the built-in defaults. Two active API Config records of one type, or a record with settings that cannot be read or used, stop the call with a message that names the problem.
 
@@ -32,7 +32,7 @@ Risk scoring uses configurable weights/thresholds from contoso_apiconfig. Virtua
 - Expiry dates are stored in UTC. For users east of Greenwich the stored day is the day before, so a document can count as expired, or as expiring soon, up to a day early. Changing the behavior of `contoso_expirationdate` to Date Only solves it for dates entered afterwards. Dataverse allows that change only once per column, and the dates already stored have to be converted separately.
 - The demo ERP database pauses when it is idle. The first call after a pause can fail and ask to try again in a minute.
 - The document flow (ProcessVendorComplianceDocument) has no failure branch. When the risk score still cannot be calculated after the repeats, the run stops before it creates the risk assessment, sets the vendor's risk category, completes the document record and sends the e-mail.
-- The Copilot flow (Copilot-RunBulkComplianceCheck) has no failure branch either. When the bulk check stops, the agent gets no answer, and the message only appears in the run history of the flow.
+- The Copilot flow (Copilot-RunBulkComplianceCheck) has no failure branch either. When the bulk check stops, the agent gets no answer. The message is in the run history of the flow.
 - The assembly uses Newtonsoft.Json 13 without including it, and relies on the copy that Dataverse loads. A plug-in package would include it, but needs a new registration.
 
 ## Azure Functions (.NET 8 Isolated)

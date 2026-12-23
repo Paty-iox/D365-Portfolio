@@ -16,12 +16,13 @@ Async to avoid ~1-2s API latency blocking saves.
 
 **No result:** When a location or date is replaced and the lookup finds nothing or fails, the old coordinates or weather are cleared, because they belong to the old location or date. The pre-image shows which values are old, so without it they stay. New values entered in the same save or later are kept. Weather on a claim that had no coordinates or no incident date never counts as old, so it is kept too. When the location is emptied, the coordinates are always cleared.
 
-**Failures:** A temporary failure (no answer within 15 seconds, HTTP 408, 429 or 5xx) asks Dataverse to run the job again. Any other failure ends the system job as failed. The message names the URL or key when they are the reason, otherwise the plugin trace has the detail.
+**Failures:** A temporary failure (no answer within 15 seconds, HTTP 408, 429 or 5xx) asks Dataverse to run the job again. Any other failure ends the system job as failed. The message names the URL or key when the URL does not start with `https://` or the function refuses the call. For anything else, such as a wrong URL that answers with a sign-in page, the plugin trace has the detail.
 
 **Known limits:**
 - Dataverse gives plugins the incident date and time in UTC, and the weather is looked up for that UTC day. For incidents early in the morning east of Greenwich, or late in the evening west of it, this is not the local day. Changing the behavior of `new_incidentdate` to Time Zone Independent solves it for dates entered afterwards, except that a claim entered before its day has begun in UTC gets no weather, because the plugin takes that date for a future one. Dataverse allows that change only once per column, and does not convert the dates already stored.
 - Weather entered before the geocoder has replaced or cleared the old coordinates counts as old, also when it was entered together with the new location. It is cleared when no weather is found.
 - When a location or date is changed and then changed back, coordinates or weather typed for it are lost if its lookup finds nothing or fails.
+- Coordinates or weather typed in again exactly as they were before the change count as old. A job that is still waiting, or that Dataverse runs again after a failure, clears them when its lookup finds nothing or fails.
 - An update that sends the location, coordinates or date again, even unchanged, starts a new lookup, and its result replaces values that were corrected by hand.
 - A save that lands between a job's last read of the claim and its write can leave old values standing or overwrite values just typed.
 
