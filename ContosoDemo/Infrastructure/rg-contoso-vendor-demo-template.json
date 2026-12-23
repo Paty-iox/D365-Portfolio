@@ -615,8 +615,7 @@
         "cors": {
           "allowedOrigins": [
             "https://admin.powerplatform.microsoft.com",
-            "https://make.powerapps.com",
-            "*"
+            "https://make.powerapps.com"
           ],
           "supportCredentials": false
         },
