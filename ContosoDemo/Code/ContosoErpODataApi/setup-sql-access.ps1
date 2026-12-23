@@ -17,6 +17,10 @@ param(
 )
 
 $token = az account get-access-token --resource https://database.windows.net/ --query accessToken -o tsv
+if ($LASTEXITCODE -ne 0 -or -not $token) {
+    Write-Host "Error: No access token for the database. Sign in with 'az login' first."
+    exit 1
+}
 
 $connectionString = "Server=tcp:${SqlServerName}.database.windows.net,1433;Database=${DatabaseName};Encrypt=True;TrustServerCertificate=False;"
 
@@ -50,6 +54,7 @@ END
 }
 catch {
     Write-Host "Error: $($_.Exception.Message)"
+    exit 1
 }
 finally {
     $connection.Close()
