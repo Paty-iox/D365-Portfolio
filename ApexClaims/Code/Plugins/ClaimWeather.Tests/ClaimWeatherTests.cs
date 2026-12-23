@@ -28,6 +28,8 @@ namespace ApexClaims.Plugins.Tests
             _traceMock = new Mock<ITracingService>();
             _serviceProviderMock = new Mock<IServiceProvider>();
 
+            _contextMock.Setup(c => c.PreEntityImages).Returns(new EntityImageCollection());
+
             _serviceFactoryMock
                 .Setup(f => f.CreateOrganizationService(It.IsAny<Guid?>()))
                 .Returns(_serviceMock.Object);

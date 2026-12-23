@@ -1,20 +1,18 @@
 using System;
-using System.IO;
-using System.Net;
 using System.Runtime.Serialization;
-using System.Runtime.Serialization.Json;
 using Microsoft.Xrm.Sdk;
+using Microsoft.Xrm.Sdk.PluginTelemetry;
 using Microsoft.Xrm.Sdk.Query;
 
 namespace ApexClaims.Plugins
 {
-    // TODO: consider batching for bulk imports
+    /// <summary>
+    /// Keeps a claim's coordinates in step with its incident location.
+    /// Register on new_claim, Post-Operation, Asynchronous: Create, and Update filtered on new_incidentlocation.
+    /// The Update step needs a pre-image named PreImage with new_incidentlocation, new_incidentlatitude and new_incidentlongitude.
+    /// </summary>
     public class ClaimGeocoder : IPlugin
     {
-        private const int ApiTimeoutMs = 15000;
-        private const int MaxRetries = 3;
-        private const int BaseRetryDelayMs = 500;
-
         private const string EnvVarGeocodeUrl = "new_geocodeapiurl";
         private const string EnvVarGeocodeKey = "new_geocodeapikey";
 
@@ -29,6 +27,7 @@ namespace ApexClaims.Plugins
             var serviceFactory = (IOrganizationServiceFactory)serviceProvider.GetService(typeof(IOrganizationServiceFactory));
             var service = serviceFactory.CreateOrganizationService(context.UserId);
             var trace = (ITracingService)serviceProvider.GetService(typeof(ITracingService));
+            var logger = (ILogger)serviceProvider.GetService(typeof(ILogger));
 
             try
             {
@@ -39,58 +38,91 @@ namespace ApexClaims.Plugins
 
                 Entity target = (Entity)context.InputParameters["Target"];
 
-                if (context.MessageName.Equals("Update", StringComparison.OrdinalIgnoreCase) && !target.Contains(IncidentLocationField))
+                if (!target.Contains(IncidentLocationField))
                 {
                     trace.Trace("Location not changed, skipping");
                     return;
                 }
 
-                string location = target.GetAttributeValue<string>(IncidentLocationField);
+                // The claim may have changed since this job was queued, so work from its current location
+                string location = ReadClaim(service, target.Id).GetAttributeValue<string>(IncidentLocationField);
 
                 if (string.IsNullOrWhiteSpace(location))
                 {
                     trace.Trace("Location empty, clearing coordinates");
-                    ClearCoordinates(service, target.Id, trace);
+                    SetCoordinates(service, target.Id, location, null, null, trace);
                     return;
                 }
 
-                string apiUrl = GetEnvironmentVariable(service, EnvVarGeocodeUrl, trace);
-                string apiKey = GetEnvironmentVariable(service, EnvVarGeocodeKey, trace);
+                Entity previous = FindPreviousLocation(context, location, trace);
 
-                if (string.IsNullOrEmpty(apiUrl) || string.IsNullOrEmpty(apiKey))
+                GeocodeApiResponse result;
+                try
                 {
-                    trace.Trace("Geocoding skipped: Environment variables {0} and {1} must be configured", EnvVarGeocodeUrl, EnvVarGeocodeKey);
+                    result = Geocode(location, service, trace, logger);
+                }
+                catch (Exception lookupError) when (previous != null)
+                {
+                    trace.Trace("Clearing the previous location's coordinates, the lookup failed: {0}", lookupError.Message);
+                    try
+                    {
+                        SetCoordinates(service, target.Id, location, null, null, trace, previous);
+                    }
+                    catch (Exception ex)
+                    {
+                        // The lookup's own error has to reach Dataverse, because it decides whether the job runs again
+                        trace.Trace("The coordinates could not be cleared: {0}", ex);
+                        logger?.LogError(ex, "ClaimGeocoder could not clear the previous location's coordinates");
+                    }
+                    throw;
+                }
+
+                if (result == null)
                     return;
-                }
 
-                trace.Trace("Geocoding location");
-                var geocodeResult = CallGeocodeApi(apiUrl, apiKey, location, trace);
-
-                if (geocodeResult == null)
+                if (result.Success)
                 {
-                    trace.Trace("API failed, preserving existing coordinates");
-                    return;
-                }
-
-                if (geocodeResult.Success && geocodeResult.Latitude.HasValue && geocodeResult.Longitude.HasValue)
-                {
-                    UpdateCoordinates(service, target.Id, geocodeResult.Latitude.Value, geocodeResult.Longitude.Value, trace);
-                    trace.Trace("Coordinates updated");
-                }
-                else if (geocodeResult.Error != null && geocodeResult.Error.Contains("not found"))
-                {
-                    trace.Trace("Address not found, clearing coordinates");
-                    ClearCoordinates(service, target.Id, trace);
+                    SetCoordinates(service, target.Id, location, result.Latitude, result.Longitude, trace);
                 }
                 else
                 {
-                    trace.Trace("API error: {0}", geocodeResult.Error ?? "Unknown");
+                    trace.Trace("Address not found: {0}", result.Error);
+                    if (previous != null)
+                        SetCoordinates(service, target.Id, location, null, null, trace, previous);
                 }
+            }
+            catch (InvalidPluginExecutionException)
+            {
+                throw;
             }
             catch (Exception ex)
             {
-                trace.Trace("Error: {0}", ex.Message);
+                trace.Trace("Error: {0}", ex);
+                logger?.LogError(ex, "ClaimGeocoder failed");
+                throw new InvalidPluginExecutionException(
+                    "The claim's coordinates could not be updated. Change the incident location to try again, and contact your administrator if the problem continues.", ex);
             }
+        }
+
+        /// <summary>Returns null when the geocoding service is not configured.</summary>
+        private static GeocodeApiResponse Geocode(string location, IOrganizationService service, ITracingService trace, ILogger logger)
+        {
+            string apiUrl = EnvironmentVariables.Get(service, EnvVarGeocodeUrl);
+            string apiKey = EnvironmentVariables.Get(service, EnvVarGeocodeKey);
+
+            if (string.IsNullOrWhiteSpace(apiUrl) || string.IsNullOrWhiteSpace(apiKey))
+            {
+                trace.Trace("Geocoding skipped: Environment variables {0} and {1} must be configured", EnvVarGeocodeUrl, EnvVarGeocodeKey);
+                return null;
+            }
+
+            var result = new FunctionClient("geocoding service", trace, logger)
+                .Post<GeocodeApiRequest, GeocodeApiResponse>(apiUrl, apiKey, new GeocodeApiRequest { Address = location });
+
+            if (result.Success && (result.Latitude == null || result.Longitude == null))
+                throw new SerializationException("The geocoding response has no coordinates.");
+
+            return result;
         }
 
         private bool ValidateContext(IPluginExecutionContext context, ITracingService trace)
@@ -117,167 +149,62 @@ namespace ApexClaims.Plugins
             return true;
         }
 
-        private string GetEnvironmentVariable(IOrganizationService service, string schemaName, ITracingService trace)
+        private static Entity ReadClaim(IOrganizationService service, Guid claimId)
         {
-            try
-            {
-                var query = new QueryExpression("environmentvariablevalue")
-                {
-                    ColumnSet = new ColumnSet("value"),
-                    Criteria = new FilterExpression { Conditions = { new ConditionExpression("statecode", ConditionOperator.Equal, 0) } },
-                    LinkEntities = {
-                        new LinkEntity {
-                            LinkFromEntityName = "environmentvariablevalue",
-                            LinkToEntityName = "environmentvariabledefinition",
-                            LinkFromAttributeName = "environmentvariabledefinitionid",
-                            LinkToAttributeName = "environmentvariabledefinitionid",
-                            LinkCriteria = new FilterExpression { Conditions = { new ConditionExpression("schemaname", ConditionOperator.Equal, schemaName) } }
-                        }
-                    }
-                };
-
-                var results = service.RetrieveMultiple(query);
-                if (results.Entities.Count > 0)
-                    return results.Entities[0].GetAttributeValue<string>("value");
-            }
-            catch (Exception ex)
-            {
-                trace.Trace("Failed to get env var {0}: {1}", schemaName, ex.Message);
-            }
-            return null;
+            return service.Retrieve(ClaimEntityName, claimId, new ColumnSet(
+                IncidentLocationField,
+                IncidentLatitudeField,
+                IncidentLongitudeField));
         }
 
-        // HttpWebRequest used due to .NET 4.6.2 plugin runtime; revisit on upgrade
-        private GeocodeApiResponse CallGeocodeApi(string apiUrl, string apiKey, string address, ITracingService trace)
+        /// <summary>
+        /// Returns the claim as it was before this save, when the save replaced its location.
+        /// Returns null when the stored coordinates may be right for the current location.
+        /// </summary>
+        private static Entity FindPreviousLocation(IPluginExecutionContext context, string location, ITracingService trace)
         {
-            Exception lastException = null;
+            Entity before = PreImage.Get(context, trace);
+            string oldLocation = before?.GetAttributeValue<string>(IncidentLocationField);
 
-            for (int attempt = 1; attempt <= MaxRetries; attempt++)
-            {
-                try
-                {
-                    trace.Trace("Calling GeocodeLocation function, attempt {0}/{1}", attempt, MaxRetries);
+            bool isReplaced = !string.IsNullOrWhiteSpace(oldLocation) && oldLocation != location;
 
-                    var request = (HttpWebRequest)WebRequest.Create(apiUrl);
-                    request.Method = "POST";
-                    request.ContentType = "application/json";
-                    request.Timeout = ApiTimeoutMs;
-                    request.Headers.Add("x-functions-key", apiKey);
-
-                    var requestBody = new GeocodeApiRequest { Address = address };
-                    byte[] bodyBytes = SerializeToJson(requestBody);
-                    request.ContentLength = bodyBytes.Length;
-
-                    using (Stream requestStream = request.GetRequestStream())
-                        requestStream.Write(bodyBytes, 0, bodyBytes.Length);
-
-                    using (var response = (HttpWebResponse)request.GetResponse())
-                    using (Stream responseStream = response.GetResponseStream())
-                    {
-                        trace.Trace("Response: {0}", response.StatusCode);
-                        return DeserializeFromJson<GeocodeApiResponse>(responseStream);
-                    }
-                }
-                catch (WebException webEx)
-                {
-                    lastException = webEx;
-                    trace.Trace("Web error (attempt {0}): {1}", attempt, webEx.Message);
-
-                    // Check if response contains error details
-                    if (webEx.Response != null)
-                    {
-                        try
-                        {
-                            using (Stream errorStream = webEx.Response.GetResponseStream())
-                                return DeserializeFromJson<GeocodeApiResponse>(errorStream);
-                        }
-                        catch { }
-                    }
-
-                    // Only retry on transient errors (timeout, connection issues)
-                    if (!IsTransientError(webEx))
-                        break;
-                }
-                catch (Exception ex)
-                {
-                    lastException = ex;
-                    trace.Trace("API error (attempt {0}): {1}", attempt, ex.Message);
-                }
-
-                // Exponential backoff before retry
-                if (attempt < MaxRetries)
-                {
-                    int delayMs = BaseRetryDelayMs * (int)Math.Pow(2, attempt - 1);
-                    trace.Trace("Retrying in {0}ms", delayMs);
-                    System.Threading.Thread.Sleep(delayMs);
-                }
-            }
-
-            trace.Trace("All retry attempts exhausted. Last error: {0}", lastException?.Message ?? "Unknown");
-            return null;
+            return isReplaced ? before : null;
         }
 
-        private bool IsTransientError(WebException webEx)
+        /// <param name="previous">Set to clear only the coordinates of this earlier version of the claim. Others were entered with the save or later.</param>
+        private static void SetCoordinates(IOrganizationService service, Guid claimId, string location, decimal? latitude, decimal? longitude, ITracingService trace, Entity previous = null)
         {
-            // Retry on timeout, connection failure, or 5xx server errors
-            if (webEx.Status == WebExceptionStatus.Timeout ||
-                webEx.Status == WebExceptionStatus.ConnectFailure ||
-                webEx.Status == WebExceptionStatus.NameResolutionFailure)
-                return true;
+            Entity claim = ReadClaim(service, claimId);
 
-            if (webEx.Response is HttpWebResponse httpResponse)
+            // Jobs can finish in any order, so an older one must not overwrite the result of a newer one
+            if (claim.GetAttributeValue<string>(IncidentLocationField) != location)
             {
-                int statusCode = (int)httpResponse.StatusCode;
-                return statusCode >= 500 && statusCode < 600;
+                trace.Trace("Location changed in the meantime, leaving the claim to the next job");
+                return;
             }
 
-            return false;
-        }
+            decimal? storedLatitude = claim.GetAttributeValue<decimal?>(IncidentLatitudeField);
+            decimal? storedLongitude = claim.GetAttributeValue<decimal?>(IncidentLongitudeField);
 
-        private byte[] SerializeToJson<T>(T obj)
-        {
-            var serializer = new DataContractJsonSerializer(typeof(T));
-            using (var stream = new MemoryStream())
+            if (previous != null &&
+                (storedLatitude != previous.GetAttributeValue<decimal?>(IncidentLatitudeField) ||
+                 storedLongitude != previous.GetAttributeValue<decimal?>(IncidentLongitudeField)))
             {
-                serializer.WriteObject(stream, obj);
-                return stream.ToArray();
+                trace.Trace("The coordinates are not those of the previous location, keeping them");
+                return;
             }
-        }
 
-        private T DeserializeFromJson<T>(Stream stream)
-        {
-            var serializer = new DataContractJsonSerializer(typeof(T));
-            return (T)serializer.ReadObject(stream);
-        }
+            if (storedLatitude == latitude && storedLongitude == longitude)
+            {
+                trace.Trace("Coordinates unchanged, skipping update");
+                return;
+            }
 
-        private void UpdateCoordinates(IOrganizationService service, Guid claimId, decimal latitude, decimal longitude, ITracingService trace)
-        {
-            try
-            {
-                var updateEntity = new Entity(ClaimEntityName, claimId);
-                updateEntity[IncidentLatitudeField] = latitude;
-                updateEntity[IncidentLongitudeField] = longitude;
-                service.Update(updateEntity);
-            }
-            catch (Exception ex)
-            {
-                trace.Trace("Failed to update coordinates: {0}", ex.Message);
-            }
-        }
-
-        private void ClearCoordinates(IOrganizationService service, Guid claimId, ITracingService trace)
-        {
-            try
-            {
-                var updateEntity = new Entity(ClaimEntityName, claimId);
-                updateEntity[IncidentLatitudeField] = null;
-                updateEntity[IncidentLongitudeField] = null;
-                service.Update(updateEntity);
-            }
-            catch (Exception ex)
-            {
-                trace.Trace("Failed to clear coordinates: {0}", ex.Message);
-            }
+            var updateEntity = new Entity(ClaimEntityName, claimId);
+            updateEntity[IncidentLatitudeField] = latitude;
+            updateEntity[IncidentLongitudeField] = longitude;
+            service.Update(updateEntity);
+            trace.Trace("Coordinates updated");
         }
     }
 
@@ -291,7 +218,8 @@ namespace ApexClaims.Plugins
     [DataContract]
     internal class GeocodeApiResponse
     {
-        [DataMember(Name = "success")]
+        /// <summary>False means the address has no match. The function reports its own failures with an HTTP error.</summary>
+        [DataMember(Name = "success", IsRequired = true)]
         public bool Success { get; set; }
 
         [DataMember(Name = "latitude")]
