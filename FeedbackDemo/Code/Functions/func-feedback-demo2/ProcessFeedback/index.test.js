@@ -236,6 +236,7 @@ describe('ProcessFeedback Azure Function', () => {
     describe('rating', () => {
         const CATEGORIES = { Positive: 100000000, Neutral: 100000001, Negative: 100000002 };
         const PRIORITIES = { Low: 100000000, Medium: 100000001, High: 100000002, Critical: 100000003 };
+        const TEMPLATES = { Positive: 'your wonderful feedback', Neutral: 'taking the time to share your feedback', Negative: 'bringing this to our attention' };
 
         const sentiment = (name, positive, negative) => {
             const neutral = Number((1 - positive - negative).toFixed(2));
@@ -264,7 +265,22 @@ describe('ProcessFeedback Azure Function', () => {
             })]);
             // The subscription for the alert reads the label.
             expect(JSON.parse(requests.at(-1).options.headers.BrokerProperties).Label).toBe(category);
-            expect(requests.find(({ service }) => service === 'reply').body).toContain(`Sentiment: ${category}`);
+        });
+
+        test.each([
+            ['positive', 0.8, 0.1, 'Positive'],
+            ['neutral', 0.1, 0.1, 'Neutral'],
+            ['negative', 0.1, 0.8, 'Negative'],
+            ['mixed', 0.52, 0.47, 'Neutral'],
+            ['mixed', 0.47, 0.52, 'Negative']
+        ])('of %s feedback with the scores %d positive and %d negative leads to the %s reply', async (name, positive, negative, reply) => {
+            const requests = fakeServices({ sentiment: sentiment(name, positive, negative), reply: { status: 503, body: 'down' } });
+
+            await run();
+
+            // OpenAI is asked for the same reply as the template that replaces it.
+            expect(requests.find(({ service }) => service === 'reply').body).toContain(`Sentiment: ${reply}`);
+            expect(sentMessages(requests)[0].autoResponse).toContain(TEMPLATES[reply]);
         });
 
         test.each([['mixed', true], ['negative', false]])('of %s feedback has mixed: %s in the processing log', async (name, mixed) => {

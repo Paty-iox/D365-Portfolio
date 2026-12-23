@@ -16,7 +16,7 @@ Stats/trends endpoints use stub data. Service Bus namespace/topic are demo defau
 
 **Failures:** When the translation fails or the language is not certain, the analysis uses the original text. It runs in the detected language where Text Analytics supports that language, and in English otherwise. Key phrases or entities that fail are left out. When OpenAI fails, the reply comes from a template. When the language detection or the sentiment analysis fails, a short list of words decides the sentiment, the priority is Medium, and the customer gets no reply. When a message has no `feedbackText` or the result cannot be sent, the run fails and Service Bus delivers the feedback again. After the maximum delivery count of the queue, the message goes to the dead-letter queue. Every attempt uses the feedback id as message id, so a topic with duplicate detection drops a result that arrives twice.
 
-**Mixed feedback:** Feedback with good and bad sentences is Positive or Negative, whichever has the larger score, and a tie is Negative. The priority is Medium for Positive and High for Negative, whatever the score is. The processing log marks such feedback as `mixed`.
+**Mixed feedback:** Feedback with good and bad sentences is Positive or Negative, whichever has the larger score, and a tie is Negative. The priority is Medium for Positive and High for Negative, whatever the score is. When it is Positive, the customer gets the neutral reply, because the text also has a complaint. The processing log marks such feedback as `mixed`.
 
 **Report:** The favorability score is the share of positive feedback. The date and the default period follow the time zone of the schedule, Sydney. To use another one, change the schedule, GenerateReport and FetchFeedbackStats.
 
