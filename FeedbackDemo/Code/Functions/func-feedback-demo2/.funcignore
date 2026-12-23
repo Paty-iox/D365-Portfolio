@@ -1,0 +1,5 @@
+# Unlike in .gitignore, a pattern without a folder only covers this folder.
+*.test.js
+**/*.test.js
+fakeServices.js
+jest.globalSetup.js
