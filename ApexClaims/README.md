@@ -20,9 +20,9 @@ Async to avoid ~1-2s API latency blocking saves.
 
 **Known limits:**
 - Dataverse gives plugins the incident date and time in UTC, and the weather is looked up for that UTC day. For incidents early in the morning east of Greenwich, or late in the evening west of it, this is not the local day. Changing the behavior of `new_incidentdate` to Time Zone Independent solves it for dates entered afterwards, except that a claim entered before its day has begun in UTC gets no weather, because the plugin takes that date for a future one. Dataverse allows that change only once per column, and does not convert the dates already stored.
-- Weather entered before the geocoder has replaced or cleared the old coordinates counts as old, also when it was entered together with the new location. It is cleared when no weather is found.
+- Weather entered before the geocoder has replaced or cleared the coordinates counts as old, also when it was entered together with a new location, or on a new claim that came with its own coordinates. It is cleared when no weather is found.
 - When a location or date is changed and then changed back, coordinates or weather typed for it are lost if its lookup finds nothing or fails.
-- Coordinates or weather typed in again exactly as they were before the change count as old. A job that is still waiting, or that Dataverse runs again after a failure, clears them when its lookup finds nothing or fails.
+- Coordinates or weather entered or sent again exactly as they were before the change count as old, also when an import sends them with the new location or date. A job clears them when its lookup finds nothing or fails, even one that was still waiting or that Dataverse runs again after a failure.
 - An update that sends the location, coordinates or date again, even unchanged, starts a new lookup, and its result replaces values that were corrected by hand.
 - A save that lands between a job's last read of the claim and its write can leave old values standing or overwrite values just typed.
 

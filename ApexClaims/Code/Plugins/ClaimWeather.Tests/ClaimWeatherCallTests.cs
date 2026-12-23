@@ -199,6 +199,25 @@ namespace ApexClaims.Plugins.Tests
         [Theory]
         [InlineData(200)]
         [InlineData(503)]
+        public void FirstJobAfterDateChangedBack_ClearsNothing(int status)
+        {
+            _claim.Before[IncidentDate] = _claim.Stored[IncidentDate];
+            var target = new Entity("new_claim", _claim.Stored.Id) { [IncidentDate] = new DateTime(2026, 3, 1, 22, 30, 0, DateTimeKind.Utc) };
+
+            using (var function = LocalFunction.Answering(status, "{\"success\":false}"))
+            {
+                _claim.CurrentValues["new_weatherapiurl"] = function.Url;
+                Record.Exception(() => _claim.Run(new ClaimWeather(), "Update", target));
+
+                Assert.Single(function.Requests);
+            }
+
+            Assert.Empty(_claim.Updates);
+        }
+
+        [Theory]
+        [InlineData(200)]
+        [InlineData(503)]
         public void WeatherEnteredSinceTheSave_IsKept(int status)
         {
             RunWithoutAResult(status, () => _claim.Stored[Weather] = "Hail, seen by the customer");

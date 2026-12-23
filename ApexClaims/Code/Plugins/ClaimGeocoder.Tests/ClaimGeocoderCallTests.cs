@@ -252,6 +252,25 @@ namespace ApexClaims.Plugins.Tests
         }
 
         [Theory]
+        [InlineData(200, NoMatch)]
+        [InlineData(503, "")]
+        public void FirstJobAfterLocationChangedBack_ClearsNothing(int status, string body)
+        {
+            _claim.Before[Location] = _claim.Stored[Location];
+            var target = new Entity("new_claim", _claim.Stored.Id) { [Location] = "99 Old Road" };
+
+            using (var function = LocalFunction.Answering(status, body))
+            {
+                _claim.CurrentValues["new_geocodeapiurl"] = function.Url;
+                Record.Exception(() => _claim.Run(new ClaimGeocoder(), "Update", target));
+
+                Assert.Single(function.Requests);
+            }
+
+            Assert.Empty(_claim.Updates);
+        }
+
+        [Theory]
         [InlineData("Create")]
         [InlineData("Update")]
         public void SaveWithoutALocation_ReadsAndWritesNothing(string message)
