@@ -99,6 +99,8 @@ public abstract class FilterTests
     [Theory]
     [InlineData("vendor_number in (", "'{0}'", ",", ")")]
     [InlineData("", "vendor_number eq '{0}'", " or ", "")]
+    [InlineData("(", "vendor_number eq '{0}'", " or ", ")")]
+    [InlineData("((", "vendor_number eq '{0}'", " or ", "))")]
     [InlineData("(", "(vendor_number eq '{0}')", " or ", ")")]
     public async Task InConditionOfTheBulkCheck_FindsAHundredVendors(string start, string item, string separator, string end)
     {
