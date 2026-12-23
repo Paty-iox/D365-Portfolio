@@ -7,57 +7,123 @@ on:
     branches: [master]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   plugin-tests:
     name: C# Plugin Tests
     runs-on: windows-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - name: Setup .NET Framework
-        uses: microsoft/setup-msbuild@v2
-
-      - name: Restore ClaimGeocoder.Tests
-        run: dotnet restore
-        working-directory: ApexClaims/Code/Plugins/ClaimGeocoder.Tests
-
-      - name: Restore ClaimWeather.Tests
-        run: dotnet restore
-        working-directory: ApexClaims/Code/Plugins/ClaimWeather.Tests
-
-      - name: Build ClaimGeocoder.Tests
-        run: dotnet build --no-restore
-        working-directory: ApexClaims/Code/Plugins/ClaimGeocoder.Tests
-
-      - name: Build ClaimWeather.Tests
-        run: dotnet build --no-restore
-        working-directory: ApexClaims/Code/Plugins/ClaimWeather.Tests
+      # TreatNoTestsAsError: a run that finds no tests fails instead of passing
 
       - name: Run ClaimGeocoder tests
-        run: dotnet test --no-build --verbosity normal
-        working-directory: ApexClaims/Code/Plugins/ClaimGeocoder.Tests
+        run: dotnet test ApexClaims/Code/Plugins/ClaimGeocoder.Tests -- RunConfiguration.TreatNoTestsAsError=true
 
       - name: Run ClaimWeather tests
-        run: dotnet test --no-build --verbosity normal
-        working-directory: ApexClaims/Code/Plugins/ClaimWeather.Tests
+        run: dotnet test ApexClaims/Code/Plugins/ClaimWeather.Tests -- RunConfiguration.TreatNoTestsAsError=true
+
+      - name: Run Contoso.VendorRisk.Plugins tests
+        run: dotnet test ContosoDemo/Code/Contoso.VendorRisk.Plugins.Tests -- RunConfiguration.TreatNoTestsAsError=true
 
   function-tests:
     name: Azure Function Tests
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ApexClaims/Code/AzureFunctions
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: '18'
+          node-version: '24'
 
       - name: Install dependencies
         run: npm install
-        working-directory: ApexClaims/Code/AzureFunctions
+
+      - name: Check dependencies for known vulnerabilities
+        run: npm audit --omit=dev --audit-level=high
 
       - name: Run tests
         run: npm test
-        working-directory: ApexClaims/Code/AzureFunctions
+
+  web-resource-tests:
+    name: Web Resource Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ApexClaims/Code/WebResources
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Check types
+        run: npm run typecheck
+
+      - name: Run tests
+        run: npm test
+
+  pcf-control:
+    name: PCF Control
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ApexClaims/Code/PCF/FraudRiskBar
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Check dependencies for known vulnerabilities
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Run tests
+        run: npm test
+
+      - name: Check types
+        run: npx tsc --noEmit -p tsconfig.test.json
+
+      # Not "npm run build": it ends with exit code 0 even when the build fails
+      - name: Build in production mode
+        run: dotnet build FraudRiskBar.pcfproj --configuration Release
+
+      # The solution packs the committed copy of the build. A different bundle.js is only a warning,
+      # because it also changes with the versions of the build tools
+      - name: Check the packaged manifest and stylesheet
+        run: |
+          built=out/controls/FraudRiskBar
+          packaged=Solutions/src/Controls/ApexInsurance.FraudRiskBar
+          cmp $built/ControlManifest.xml $packaged/ControlManifest.xml
+          cmp $built/RiskBar.css $packaged/RiskBar.css
+          cmp $built/bundle.js $packaged/bundle.js ||
+            echo "::warning::The packaged bundle.js differs from this build. Copy the build again if the source of the control has changed."
+
+      - name: Pack the solution
+        run: dotnet build Solutions --configuration Release
