@@ -75,6 +75,10 @@ Risk scoring uses configurable weights/thresholds from contoso_apiconfig. Virtua
 
 Solution file: `Solutions/ContosoVendorDemo_1_0_0_4.zip`. It contains plugin version 1.0.0.0, so import it first, and update the assembly after every import. It also contains the data source, but no key, so check the address and the key after every import.
 
+**Azure resources:** `Infrastructure/rg-contoso-vendor-demo-template.json` is an export of the resource group. It asks for the Microsoft Entra administrator of the database server (`sqlEntraAdministratorName`, `sqlEntraAdministratorObjectId`) and for the address range that can reach the demo machine by remote desktop (`rdpSourceAddressPrefix`). It is not enough to build a new environment: among other things, it lacks the passwords of the database server and the demo machine, and the table `ERP_VendorMaster`.
+
+A deployment replaces all settings of the function app, so publish the functions afterwards. The function app signs in to the database with its own identity, which needs read access: run `Code/ContosoErpODataApi/setup-sql-access.ps1` as the administrator of the database server, from an address that its firewall allows. Do this before the deployment if the function app already has an identity, otherwise after it.
+
 **Function key:** Enter it in Dataverse before you publish the functions, because both virtual tables stop answering without it:
 1. In the function app, create a host key under App keys. It works for all five functions.
 2. In Dataverse, open the data source `Contoso ERP OData` under Advanced settings > Administration > Virtual Entity Data Sources. The URL is `https://<function-app-name>.azurewebsites.net/api/odata/`.

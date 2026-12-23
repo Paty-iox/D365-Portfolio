@@ -17,6 +17,12 @@
     "publicIPAddresses_PAD_Demo_VMPublicIP_name": {
       "type": "String"
     },
+    "rdpSourceAddressPrefix": {
+      "metadata": {
+        "description": "Address range that can reach the demo machine by remote desktop, for example 203.0.113.0/24"
+      },
+      "type": "String"
+    },
     "serverfarms_AustraliaEastPlan_name": {
       "type": "String"
     },
@@ -27,6 +33,18 @@
       "type": "String"
     },
     "smartdetectoralertrules_failure_anomalies___func_contoso_erp_api_name": {
+      "type": "String"
+    },
+    "sqlEntraAdministratorName": {
+      "metadata": {
+        "description": "Name of the Microsoft Entra user or group that administers the database server"
+      },
+      "type": "String"
+    },
+    "sqlEntraAdministratorObjectId": {
+      "metadata": {
+        "description": "Object id of this user or group"
+      },
       "type": "String"
     },
     "storageAccounts_stcontosoerpfunc_name": {
@@ -79,7 +97,7 @@
               "direction": "Inbound",
               "priority": 1000,
               "protocol": "Tcp",
-              "sourceAddressPrefix": "*",
+              "sourceAddressPrefix": "[parameters('rdpSourceAddressPrefix')]",
               "sourceAddressPrefixes": [],
               "sourcePortRange": "*",
               "sourcePortRanges": []
@@ -143,13 +161,6 @@
       "name": "[parameters('servers_sql_contoso_demo_abc123_name')]",
       "properties": {
         "administratorLogin": "admin@contoso.com",
-        "administrators": {
-          "administratorType": "ActiveDirectory",
-          "login": "Patrick Y",
-          "principalType": "Group",
-          "sid": "00000000-0000-0000-0000-000000000000",
-          "tenantId": "00000000-0000-0000-0000-000000000000"
-        },
         "minimalTlsVersion": "1.2",
         "publicNetworkAccess": "Enabled",
         "restrictOutboundNetworkAccess": "Disabled",
@@ -179,7 +190,7 @@
             }
           }
         },
-        "minimumTlsVersion": "TLS1_0",
+        "minimumTlsVersion": "TLS1_2",
         "networkAcls": {
           "bypass": "AzureServices",
           "defaultAction": "Allow",
@@ -658,7 +669,7 @@
         "direction": "Inbound",
         "priority": 1000,
         "protocol": "Tcp",
-        "sourceAddressPrefix": "*",
+        "sourceAddressPrefix": "[parameters('rdpSourceAddressPrefix')]",
         "sourceAddressPrefixes": [],
         "sourcePortRange": "*",
         "sourcePortRanges": []
@@ -687,9 +698,9 @@
       "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/ActiveDirectory')]",
       "properties": {
         "administratorType": "ActiveDirectory",
-        "login": "Patrick Y",
-        "sid": "00000000-0000-0000-0000-000000000000",
-        "tenantId": "00000000-0000-0000-0000-000000000000"
+        "login": "[parameters('sqlEntraAdministratorName')]",
+        "sid": "[parameters('sqlEntraAdministratorObjectId')]",
+        "tenantId": "[subscription().tenantId]"
       },
       "type": "Microsoft.Sql/servers/administrators"
     },
@@ -791,6 +802,7 @@
     {
       "apiVersion": "2024-05-01-preview",
       "dependsOn": [
+        "[resourceId('Microsoft.Sql/servers/administrators', parameters('servers_sql_contoso_demo_abc123_name'), 'ActiveDirectory')]",
         "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
       ],
       "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/Default')]",
@@ -1167,6 +1179,9 @@
     {
       "apiVersion": "2024-11-01",
       "dependsOn": [
+        "[resourceId('microsoft.insights/components', parameters('components_func_contoso_erp_api_name'))]",
+        "[resourceId('Microsoft.Storage/storageAccounts/fileServices/shares', parameters('storageAccounts_stcontosoerpfunc_name'), 'default', 'func-contoso-erp-apia3861ef10df0')]",
+        "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccounts_stcontosoerpfunc_name'))]",
         "[resourceId('Microsoft.Web/serverfarms', parameters('serverfarms_AustraliaEastPlan_name'))]"
       ],
       "identity": {
@@ -1219,6 +1234,36 @@
         "siteConfig": {
           "acrUseManagedIdentityCreds": false,
           "alwaysOn": false,
+          "appSettings": [
+            {
+              "name": "APPLICATIONINSIGHTS_CONNECTION_STRING",
+              "value": "[reference(resourceId('microsoft.insights/components', parameters('components_func_contoso_erp_api_name')), '2020-02-02').ConnectionString]"
+            },
+            {
+              "name": "AzureWebJobsStorage",
+              "value": "[format('DefaultEndpointsProtocol=https;AccountName={0};EndpointSuffix={1};AccountKey={2}', parameters('storageAccounts_stcontosoerpfunc_name'), environment().suffixes.storage, listKeys(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccounts_stcontosoerpfunc_name')), '2025-01-01').keys[0].value)]"
+            },
+            {
+              "name": "FUNCTIONS_EXTENSION_VERSION",
+              "value": "~4"
+            },
+            {
+              "name": "FUNCTIONS_WORKER_RUNTIME",
+              "value": "dotnet-isolated"
+            },
+            {
+              "name": "SqlConnectionString",
+              "value": "[concat('Server=tcp:', parameters('servers_sql_contoso_demo_abc123_name'), '.database.windows.net,1433;Database=ContosoERP;Authentication=Active Directory Managed Identity;Encrypt=True;TrustServerCertificate=False;')]"
+            },
+            {
+              "name": "WEBSITE_CONTENTAZUREFILECONNECTIONSTRING",
+              "value": "[format('DefaultEndpointsProtocol=https;AccountName={0};EndpointSuffix={1};AccountKey={2}', parameters('storageAccounts_stcontosoerpfunc_name'), environment().suffixes.storage, listKeys(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccounts_stcontosoerpfunc_name')), '2025-01-01').keys[0].value)]"
+            },
+            {
+              "name": "WEBSITE_CONTENTSHARE",
+              "value": "func-contoso-erp-apia3861ef10df0"
+            }
+          ],
           "functionAppScaleLimit": 200,
           "http20Enabled": true,
           "minimumElasticInstanceCount": 1,
@@ -1227,7 +1272,7 @@
         "storageAccountRequired": false
       },
       "tags": {
-        "hidden-link: /app-insights-resource-id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-contoso-vendor-demo/providers/microsoft.insights/components/func-contoso-erp-api"
+        "hidden-link: /app-insights-resource-id": "[resourceId('microsoft.insights/components', parameters('components_func_contoso_erp_api_name'))]"
       },
       "type": "Microsoft.Web/sites"
     },
@@ -1242,7 +1287,7 @@
         "allow": false
       },
       "tags": {
-        "hidden-link: /app-insights-resource-id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-contoso-vendor-demo/providers/microsoft.insights/components/func-contoso-erp-api"
+        "hidden-link: /app-insights-resource-id": "[resourceId('microsoft.insights/components', parameters('components_func_contoso_erp_api_name'))]"
       },
       "type": "Microsoft.Web/sites/basicPublishingCredentialsPolicies"
     },
@@ -1257,7 +1302,7 @@
         "allow": false
       },
       "tags": {
-        "hidden-link: /app-insights-resource-id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-contoso-vendor-demo/providers/microsoft.insights/components/func-contoso-erp-api"
+        "hidden-link: /app-insights-resource-id": "[resourceId('microsoft.insights/components', parameters('components_func_contoso_erp_api_name'))]"
       },
       "type": "Microsoft.Web/sites/basicPublishingCredentialsPolicies"
     },
@@ -1350,7 +1395,7 @@
         "webSocketsEnabled": false
       },
       "tags": {
-        "hidden-link: /app-insights-resource-id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-contoso-vendor-demo/providers/microsoft.insights/components/func-contoso-erp-api"
+        "hidden-link: /app-insights-resource-id": "[resourceId('microsoft.insights/components', parameters('components_func_contoso_erp_api_name'))]"
       },
       "type": "Microsoft.Web/sites/config"
     },
