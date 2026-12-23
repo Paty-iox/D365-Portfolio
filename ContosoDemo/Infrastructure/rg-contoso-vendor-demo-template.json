@@ -2,11 +2,17 @@
   "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
   "contentVersion": "1.0.0.0",
   "parameters": {
-    "actiongroups_application_insights_smart_detection_externalid": {
+    "components_func_contoso_erp_api_name": {
+      "metadata": {
+        "description": "Name of the Application Insights component and of its Log Analytics workspace"
+      },
       "type": "String"
     },
-    "components_func_contoso_erp_api_name": {
-      "type": "String"
+    "demoMachinePassword": {
+      "metadata": {
+        "description": "Password of the user padadmin on the demo machine"
+      },
+      "type": "SecureString"
     },
     "networkInterfaces_PAD_Demo_VMVMNic_name": {
       "type": "String"
@@ -32,7 +38,22 @@
     "sites_func_contoso_erp_api_name": {
       "type": "String"
     },
-    "smartdetectoralertrules_failure_anomalies___func_contoso_erp_api_name": {
+    "sqlAdministratorLogin": {
+      "metadata": {
+        "description": "SQL login that administers the database server. An existing server keeps the login it was created with"
+      },
+      "type": "String"
+    },
+    "sqlAdministratorPassword": {
+      "metadata": {
+        "description": "Password of this SQL login"
+      },
+      "type": "SecureString"
+    },
+    "sqlClientIpAddress": {
+      "metadata": {
+        "description": "IP address that can reach the database server to set up the database, for example 203.0.113.10"
+      },
       "type": "String"
     },
     "sqlEntraAdministratorName": {
@@ -51,21 +72,22 @@
       "type": "String"
     },
     "virtualMachines_PAD_Demo_VM_name": {
+      "maxLength": 15,
+      "metadata": {
+        "description": "Name of the demo machine, at most 15 characters"
+      },
       "type": "String"
     },
     "virtualNetworks_PAD_Demo_VMVNET_name": {
-      "type": "String"
-    },
-    "vulnerabilityAssessments_Default_storageContainerPath": {
-      "type": "SecureString"
-    },
-    "workspaces_DefaultWorkspace_00000000_0000_0000_0000_000000000000_EAU_externalid": {
       "type": "String"
     }
   },
   "resources": [
     {
       "apiVersion": "2020-02-02",
+      "dependsOn": [
+        "[resourceId('Microsoft.OperationalInsights/workspaces', parameters('components_func_contoso_erp_api_name'))]"
+      ],
       "kind": "web",
       "location": "australiaeast",
       "name": "[parameters('components_func_contoso_erp_api_name')]",
@@ -73,7 +95,7 @@
         "Application_Type": "web",
         "IngestionMode": "LogAnalytics",
         "RetentionInDays": 90,
-        "WorkspaceResourceId": "[parameters('workspaces_DefaultWorkspace_00000000_0000_0000_0000_000000000000_EAU_externalid')]",
+        "WorkspaceResourceId": "[resourceId('Microsoft.OperationalInsights/workspaces', parameters('components_func_contoso_erp_api_name'))]",
         "publicNetworkAccessForIngestion": "Enabled",
         "publicNetworkAccessForQuery": "Enabled"
       },
@@ -114,7 +136,6 @@
       "name": "[parameters('publicIPAddresses_PAD_Demo_VMPublicIP_name')]",
       "properties": {
         "idleTimeoutInMinutes": 4,
-        "ipAddress": "203.0.113.20",
         "ipTags": [],
         "publicIPAddressVersion": "IPv4",
         "publicIPAllocationMethod": "Static"
@@ -155,12 +176,23 @@
       "type": "Microsoft.Network/virtualNetworks"
     },
     {
+      "apiVersion": "2025-02-01",
+      "location": "australiaeast",
+      "name": "[parameters('components_func_contoso_erp_api_name')]",
+      "properties": {
+        "sku": {
+          "name": "PerGB2018"
+        }
+      },
+      "type": "Microsoft.OperationalInsights/workspaces"
+    },
+    {
       "apiVersion": "2024-05-01-preview",
-      "kind": "v12.0",
       "location": "australiaeast",
       "name": "[parameters('servers_sql_contoso_demo_abc123_name')]",
       "properties": {
-        "administratorLogin": "admin@contoso.com",
+        "administratorLogin": "[parameters('sqlAdministratorLogin')]",
+        "administratorLoginPassword": "[parameters('sqlAdministratorPassword')]",
         "minimalTlsVersion": "1.2",
         "publicNetworkAccess": "Enabled",
         "restrictOutboundNetworkAccess": "Disabled",
@@ -200,8 +232,7 @@
         "supportsHttpsTrafficOnly": true
       },
       "sku": {
-        "name": "Standard_LRS",
-        "tier": "Standard"
+        "name": "Standard_LRS"
       },
       "type": "Microsoft.Storage/storageAccounts"
     },
@@ -233,32 +264,6 @@
       "type": "Microsoft.Web/serverfarms"
     },
     {
-      "apiVersion": "2021-04-01",
-      "dependsOn": [
-        "[resourceId('microsoft.insights/components', parameters('components_func_contoso_erp_api_name'))]"
-      ],
-      "location": "global",
-      "name": "[parameters('smartdetectoralertrules_failure_anomalies___func_contoso_erp_api_name')]",
-      "properties": {
-        "actionGroups": {
-          "groupIds": [
-            "[parameters('actiongroups_application_insights_smart_detection_externalid')]"
-          ]
-        },
-        "description": "Failure Anomalies notifies you of an unusual rise in the rate of failed HTTP requests or dependency calls.",
-        "detector": {
-          "id": "FailureAnomaliesDetector"
-        },
-        "frequency": "PT1M",
-        "scope": [
-          "[resourceId('microsoft.insights/components', parameters('components_func_contoso_erp_api_name'))]"
-        ],
-        "severity": "Sev3",
-        "state": "Enabled"
-      },
-      "type": "microsoft.alertsmanagement/smartdetectoralertrules"
-    },
-    {
       "apiVersion": "2024-11-01",
       "dependsOn": [
         "[resourceId('Microsoft.Network/networkInterfaces', parameters('networkInterfaces_PAD_Demo_VMVMNic_name'))]"
@@ -267,7 +272,7 @@
       "name": "[parameters('virtualMachines_PAD_Demo_VM_name')]",
       "properties": {
         "hardwareProfile": {
-          "vmSize": "Standard_D2s_v3"
+          "vmSize": "Standard_D2s_v5"
         },
         "networkProfile": {
           "networkInterfaces": [
@@ -277,10 +282,10 @@
           ]
         },
         "osProfile": {
+          "adminPassword": "[parameters('demoMachinePassword')]",
           "adminUsername": "padadmin",
           "allowExtensionOperations": true,
           "computerName": "[parameters('virtualMachines_PAD_Demo_VM_name')]",
-          "requireGuestProvisionSignal": true,
           "secrets": [],
           "windowsConfiguration": {
             "enableAutomaticUpdates": true,
@@ -304,7 +309,7 @@
           "imageReference": {
             "offer": "windows-11",
             "publisher": "MicrosoftWindowsDesktop",
-            "sku": "win11-23h2-pro",
+            "sku": "win11-25h2-pro",
             "version": "latest"
           },
           "osDisk": {
@@ -313,346 +318,13 @@
             "deleteOption": "Detach",
             "diskSizeGB": 128,
             "managedDisk": {
-              "id": "[resourceId('Microsoft.Compute/disks', concat(parameters('virtualMachines_PAD_Demo_VM_name'), '_OsDisk_1_f309c671005840c88869849762b8f62c'))]",
               "storageAccountType": "StandardSSD_LRS"
             },
-            "name": "[concat(parameters('virtualMachines_PAD_Demo_VM_name'), '_OsDisk_1_f309c671005840c88869849762b8f62c')]",
             "osType": "Windows"
           }
         }
       },
       "type": "Microsoft.Compute/virtualMachines"
-    },
-    {
-      "apiVersion": "2024-11-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Compute/virtualMachines', parameters('virtualMachines_PAD_Demo_VM_name'))]"
-      ],
-      "location": "australiaeast",
-      "name": "[concat(parameters('virtualMachines_PAD_Demo_VM_name'), '/enablevmaccess')]",
-      "properties": {
-        "autoUpgradeMinorVersion": false,
-        "protectedSettings": {},
-        "publisher": "Microsoft.Compute",
-        "settings": {
-          "UserName": "padadmin"
-        },
-        "type": "VMAccessAgent",
-        "typeHandlerVersion": "2.4"
-      },
-      "type": "Microsoft.Compute/virtualMachines/extensions"
-    },
-    {
-      "apiVersion": "2018-05-01-preview",
-      "dependsOn": [
-        "[resourceId('microsoft.insights/components', parameters('components_func_contoso_erp_api_name'))]"
-      ],
-      "location": "australiaeast",
-      "name": "[concat(parameters('components_func_contoso_erp_api_name'), '/degradationindependencyduration')]",
-      "properties": {
-        "customEmails": [],
-        "enabled": true,
-        "ruleDefinitions": {
-          "Description": "Smart Detection rules notify you of performance anomaly issues.",
-          "DisplayName": "Degradation in dependency duration",
-          "HelpUrl": "https://docs.microsoft.com/en-us/azure/application-insights/app-insights-proactive-performance-diagnostics",
-          "IsEnabledByDefault": true,
-          "IsHidden": false,
-          "IsInPreview": false,
-          "Name": "degradationindependencyduration",
-          "SupportsEmailNotifications": true
-        },
-        "sendEmailsToSubscriptionOwners": true
-      },
-      "type": "microsoft.insights/components/ProactiveDetectionConfigs"
-    },
-    {
-      "apiVersion": "2018-05-01-preview",
-      "dependsOn": [
-        "[resourceId('microsoft.insights/components', parameters('components_func_contoso_erp_api_name'))]"
-      ],
-      "location": "australiaeast",
-      "name": "[concat(parameters('components_func_contoso_erp_api_name'), '/degradationinserverresponsetime')]",
-      "properties": {
-        "customEmails": [],
-        "enabled": true,
-        "ruleDefinitions": {
-          "Description": "Smart Detection rules notify you of performance anomaly issues.",
-          "DisplayName": "Degradation in server response time",
-          "HelpUrl": "https://docs.microsoft.com/en-us/azure/application-insights/app-insights-proactive-performance-diagnostics",
-          "IsEnabledByDefault": true,
-          "IsHidden": false,
-          "IsInPreview": false,
-          "Name": "degradationinserverresponsetime",
-          "SupportsEmailNotifications": true
-        },
-        "sendEmailsToSubscriptionOwners": true
-      },
-      "type": "microsoft.insights/components/ProactiveDetectionConfigs"
-    },
-    {
-      "apiVersion": "2018-05-01-preview",
-      "dependsOn": [
-        "[resourceId('microsoft.insights/components', parameters('components_func_contoso_erp_api_name'))]"
-      ],
-      "location": "australiaeast",
-      "name": "[concat(parameters('components_func_contoso_erp_api_name'), '/digestMailConfiguration')]",
-      "properties": {
-        "customEmails": [],
-        "enabled": true,
-        "ruleDefinitions": {
-          "Description": "This rule describes the digest mail preferences",
-          "DisplayName": "Digest Mail Configuration",
-          "HelpUrl": "www.homail.com",
-          "IsEnabledByDefault": true,
-          "IsHidden": true,
-          "IsInPreview": false,
-          "Name": "digestMailConfiguration",
-          "SupportsEmailNotifications": true
-        },
-        "sendEmailsToSubscriptionOwners": true
-      },
-      "type": "microsoft.insights/components/ProactiveDetectionConfigs"
-    },
-    {
-      "apiVersion": "2018-05-01-preview",
-      "dependsOn": [
-        "[resourceId('microsoft.insights/components', parameters('components_func_contoso_erp_api_name'))]"
-      ],
-      "location": "australiaeast",
-      "name": "[concat(parameters('components_func_contoso_erp_api_name'), '/extension_billingdatavolumedailyspikeextension')]",
-      "properties": {
-        "customEmails": [],
-        "enabled": true,
-        "ruleDefinitions": {
-          "Description": "This detection rule automatically analyzes the billing data generated by your application, and can warn you about an unusual increase in your application's billing costs",
-          "DisplayName": "Abnormal rise in daily data volume (preview)",
-          "HelpUrl": "https://github.com/Microsoft/ApplicationInsights-Home/tree/master/SmartDetection/billing-data-volume-daily-spike.md",
-          "IsEnabledByDefault": true,
-          "IsHidden": false,
-          "IsInPreview": true,
-          "Name": "extension_billingdatavolumedailyspikeextension",
-          "SupportsEmailNotifications": false
-        },
-        "sendEmailsToSubscriptionOwners": true
-      },
-      "type": "microsoft.insights/components/ProactiveDetectionConfigs"
-    },
-    {
-      "apiVersion": "2018-05-01-preview",
-      "dependsOn": [
-        "[resourceId('microsoft.insights/components', parameters('components_func_contoso_erp_api_name'))]"
-      ],
-      "location": "australiaeast",
-      "name": "[concat(parameters('components_func_contoso_erp_api_name'), '/extension_canaryextension')]",
-      "properties": {
-        "customEmails": [],
-        "enabled": true,
-        "ruleDefinitions": {
-          "Description": "Canary extension",
-          "DisplayName": "Canary extension",
-          "HelpUrl": "https://github.com/Microsoft/ApplicationInsights-Home/blob/master/SmartDetection/",
-          "IsEnabledByDefault": true,
-          "IsHidden": true,
-          "IsInPreview": true,
-          "Name": "extension_canaryextension",
-          "SupportsEmailNotifications": false
-        },
-        "sendEmailsToSubscriptionOwners": true
-      },
-      "type": "microsoft.insights/components/ProactiveDetectionConfigs"
-    },
-    {
-      "apiVersion": "2018-05-01-preview",
-      "dependsOn": [
-        "[resourceId('microsoft.insights/components', parameters('components_func_contoso_erp_api_name'))]"
-      ],
-      "location": "australiaeast",
-      "name": "[concat(parameters('components_func_contoso_erp_api_name'), '/extension_exceptionchangeextension')]",
-      "properties": {
-        "customEmails": [],
-        "enabled": true,
-        "ruleDefinitions": {
-          "Description": "This detection rule automatically analyzes the exceptions thrown in your application, and can warn you about unusual patterns in your exception telemetry.",
-          "DisplayName": "Abnormal rise in exception volume (preview)",
-          "HelpUrl": "https://github.com/Microsoft/ApplicationInsights-Home/blob/master/SmartDetection/abnormal-rise-in-exception-volume.md",
-          "IsEnabledByDefault": true,
-          "IsHidden": false,
-          "IsInPreview": true,
-          "Name": "extension_exceptionchangeextension",
-          "SupportsEmailNotifications": false
-        },
-        "sendEmailsToSubscriptionOwners": true
-      },
-      "type": "microsoft.insights/components/ProactiveDetectionConfigs"
-    },
-    {
-      "apiVersion": "2018-05-01-preview",
-      "dependsOn": [
-        "[resourceId('microsoft.insights/components', parameters('components_func_contoso_erp_api_name'))]"
-      ],
-      "location": "australiaeast",
-      "name": "[concat(parameters('components_func_contoso_erp_api_name'), '/extension_memoryleakextension')]",
-      "properties": {
-        "customEmails": [],
-        "enabled": true,
-        "ruleDefinitions": {
-          "Description": "This detection rule automatically analyzes the memory consumption of each process in your application, and can warn you about potential memory leaks or increased memory consumption.",
-          "DisplayName": "Potential memory leak detected (preview)",
-          "HelpUrl": "https://github.com/Microsoft/ApplicationInsights-Home/tree/master/SmartDetection/memory-leak.md",
-          "IsEnabledByDefault": true,
-          "IsHidden": false,
-          "IsInPreview": true,
-          "Name": "extension_memoryleakextension",
-          "SupportsEmailNotifications": false
-        },
-        "sendEmailsToSubscriptionOwners": true
-      },
-      "type": "microsoft.insights/components/ProactiveDetectionConfigs"
-    },
-    {
-      "apiVersion": "2018-05-01-preview",
-      "dependsOn": [
-        "[resourceId('microsoft.insights/components', parameters('components_func_contoso_erp_api_name'))]"
-      ],
-      "location": "australiaeast",
-      "name": "[concat(parameters('components_func_contoso_erp_api_name'), '/extension_securityextensionspackage')]",
-      "properties": {
-        "customEmails": [],
-        "enabled": true,
-        "ruleDefinitions": {
-          "Description": "This detection rule automatically analyzes the telemetry generated by your application and detects potential security issues.",
-          "DisplayName": "Potential security issue detected (preview)",
-          "HelpUrl": "https://github.com/Microsoft/ApplicationInsights-Home/blob/master/SmartDetection/application-security-detection-pack.md",
-          "IsEnabledByDefault": true,
-          "IsHidden": false,
-          "IsInPreview": true,
-          "Name": "extension_securityextensionspackage",
-          "SupportsEmailNotifications": false
-        },
-        "sendEmailsToSubscriptionOwners": true
-      },
-      "type": "microsoft.insights/components/ProactiveDetectionConfigs"
-    },
-    {
-      "apiVersion": "2018-05-01-preview",
-      "dependsOn": [
-        "[resourceId('microsoft.insights/components', parameters('components_func_contoso_erp_api_name'))]"
-      ],
-      "location": "australiaeast",
-      "name": "[concat(parameters('components_func_contoso_erp_api_name'), '/extension_traceseveritydetector')]",
-      "properties": {
-        "customEmails": [],
-        "enabled": true,
-        "ruleDefinitions": {
-          "Description": "This detection rule automatically analyzes the trace logs emitted from your application, and can warn you about unusual patterns in the severity of your trace telemetry.",
-          "DisplayName": "Degradation in trace severity ratio (preview)",
-          "HelpUrl": "https://github.com/Microsoft/ApplicationInsights-Home/blob/master/SmartDetection/degradation-in-trace-severity-ratio.md",
-          "IsEnabledByDefault": true,
-          "IsHidden": false,
-          "IsInPreview": true,
-          "Name": "extension_traceseveritydetector",
-          "SupportsEmailNotifications": false
-        },
-        "sendEmailsToSubscriptionOwners": true
-      },
-      "type": "microsoft.insights/components/ProactiveDetectionConfigs"
-    },
-    {
-      "apiVersion": "2018-05-01-preview",
-      "dependsOn": [
-        "[resourceId('microsoft.insights/components', parameters('components_func_contoso_erp_api_name'))]"
-      ],
-      "location": "australiaeast",
-      "name": "[concat(parameters('components_func_contoso_erp_api_name'), '/longdependencyduration')]",
-      "properties": {
-        "customEmails": [],
-        "enabled": true,
-        "ruleDefinitions": {
-          "Description": "Smart Detection rules notify you of performance anomaly issues.",
-          "DisplayName": "Long dependency duration",
-          "HelpUrl": "https://docs.microsoft.com/en-us/azure/application-insights/app-insights-proactive-performance-diagnostics",
-          "IsEnabledByDefault": true,
-          "IsHidden": false,
-          "IsInPreview": false,
-          "Name": "longdependencyduration",
-          "SupportsEmailNotifications": true
-        },
-        "sendEmailsToSubscriptionOwners": true
-      },
-      "type": "microsoft.insights/components/ProactiveDetectionConfigs"
-    },
-    {
-      "apiVersion": "2018-05-01-preview",
-      "dependsOn": [
-        "[resourceId('microsoft.insights/components', parameters('components_func_contoso_erp_api_name'))]"
-      ],
-      "location": "australiaeast",
-      "name": "[concat(parameters('components_func_contoso_erp_api_name'), '/migrationToAlertRulesCompleted')]",
-      "properties": {
-        "customEmails": [],
-        "enabled": false,
-        "ruleDefinitions": {
-          "Description": "A configuration that controls the migration state of Smart Detection to Smart Alerts",
-          "DisplayName": "Migration To Alert Rules Completed",
-          "HelpUrl": "https://docs.microsoft.com/en-us/azure/application-insights/app-insights-proactive-performance-diagnostics",
-          "IsEnabledByDefault": false,
-          "IsHidden": true,
-          "IsInPreview": true,
-          "Name": "migrationToAlertRulesCompleted",
-          "SupportsEmailNotifications": false
-        },
-        "sendEmailsToSubscriptionOwners": true
-      },
-      "type": "microsoft.insights/components/ProactiveDetectionConfigs"
-    },
-    {
-      "apiVersion": "2018-05-01-preview",
-      "dependsOn": [
-        "[resourceId('microsoft.insights/components', parameters('components_func_contoso_erp_api_name'))]"
-      ],
-      "location": "australiaeast",
-      "name": "[concat(parameters('components_func_contoso_erp_api_name'), '/slowpageloadtime')]",
-      "properties": {
-        "customEmails": [],
-        "enabled": true,
-        "ruleDefinitions": {
-          "Description": "Smart Detection rules notify you of performance anomaly issues.",
-          "DisplayName": "Slow page load time",
-          "HelpUrl": "https://docs.microsoft.com/en-us/azure/application-insights/app-insights-proactive-performance-diagnostics",
-          "IsEnabledByDefault": true,
-          "IsHidden": false,
-          "IsInPreview": false,
-          "Name": "slowpageloadtime",
-          "SupportsEmailNotifications": true
-        },
-        "sendEmailsToSubscriptionOwners": true
-      },
-      "type": "microsoft.insights/components/ProactiveDetectionConfigs"
-    },
-    {
-      "apiVersion": "2018-05-01-preview",
-      "dependsOn": [
-        "[resourceId('microsoft.insights/components', parameters('components_func_contoso_erp_api_name'))]"
-      ],
-      "location": "australiaeast",
-      "name": "[concat(parameters('components_func_contoso_erp_api_name'), '/slowserverresponsetime')]",
-      "properties": {
-        "customEmails": [],
-        "enabled": true,
-        "ruleDefinitions": {
-          "Description": "Smart Detection rules notify you of performance anomaly issues.",
-          "DisplayName": "Slow server response time",
-          "HelpUrl": "https://docs.microsoft.com/en-us/azure/application-insights/app-insights-proactive-performance-diagnostics",
-          "IsEnabledByDefault": true,
-          "IsHidden": false,
-          "IsInPreview": false,
-          "Name": "slowserverresponsetime",
-          "SupportsEmailNotifications": true
-        },
-        "sendEmailsToSubscriptionOwners": true
-      },
-      "type": "microsoft.insights/components/ProactiveDetectionConfigs"
     },
     {
       "apiVersion": "2024-07-01",
@@ -709,126 +381,6 @@
       "dependsOn": [
         "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
       ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/Default')]",
-      "properties": {
-        "state": "Disabled"
-      },
-      "type": "Microsoft.Sql/servers/advancedThreatProtectionSettings"
-    },
-    {
-      "apiVersion": "2014-04-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/CreateIndex')]",
-      "properties": {
-        "autoExecuteValue": "Disabled"
-      },
-      "type": "Microsoft.Sql/servers/advisors"
-    },
-    {
-      "apiVersion": "2014-04-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/DbParameterization')]",
-      "properties": {
-        "autoExecuteValue": "Disabled"
-      },
-      "type": "Microsoft.Sql/servers/advisors"
-    },
-    {
-      "apiVersion": "2014-04-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/DefragmentIndex')]",
-      "properties": {
-        "autoExecuteValue": "Disabled"
-      },
-      "type": "Microsoft.Sql/servers/advisors"
-    },
-    {
-      "apiVersion": "2014-04-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/DropIndex')]",
-      "properties": {
-        "autoExecuteValue": "Disabled"
-      },
-      "type": "Microsoft.Sql/servers/advisors"
-    },
-    {
-      "apiVersion": "2014-04-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/ForceLastGoodPlan')]",
-      "properties": {
-        "autoExecuteValue": "Enabled"
-      },
-      "type": "Microsoft.Sql/servers/advisors"
-    },
-    {
-      "apiVersion": "2014-04-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "location": "Australia East",
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/Default')]",
-      "properties": {
-        "auditingState": "Disabled"
-      },
-      "type": "Microsoft.Sql/servers/auditingPolicies"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/Default')]",
-      "properties": {
-        "auditActionsAndGroups": [],
-        "isAzureMonitorTargetEnabled": false,
-        "isManagedIdentityInUse": false,
-        "isStorageSecondaryKeyInUse": false,
-        "retentionDays": 0,
-        "state": "Disabled",
-        "storageAccountSubscriptionId": "00000000-0000-0000-0000-000000000000"
-      },
-      "type": "Microsoft.Sql/servers/auditingSettings"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers/administrators', parameters('servers_sql_contoso_demo_abc123_name'), 'ActiveDirectory')]",
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/Default')]",
-      "properties": {
-        "azureADOnlyAuthentication": false
-      },
-      "type": "Microsoft.Sql/servers/azureADOnlyAuthentications"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "location": "australiaeast",
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/default')]",
-      "properties": {
-        "connectionType": "Default"
-      },
-      "type": "Microsoft.Sql/servers/connectionPolicies"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "kind": "v12.0,user,vcore,serverless",
       "location": "australiaeast",
       "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/ContosoERP')]",
       "properties": {
@@ -837,7 +389,6 @@
         "catalogCollation": "SQL_Latin1_General_CP1_CI_AS",
         "collation": "SQL_Latin1_General_CP1_CI_AS",
         "isLedgerOn": false,
-        "maintenanceConfigurationId": "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.Maintenance/publicMaintenanceConfigurations/SQL_Default",
         "maxSizeBytes": 34359738368,
         "minCapacity": 0.5,
         "readScale": "Disabled",
@@ -857,166 +408,6 @@
       "dependsOn": [
         "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
       ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/master/Default')]",
-      "properties": {
-        "state": "Disabled"
-      },
-      "type": "Microsoft.Sql/servers/databases/advancedThreatProtectionSettings"
-    },
-    {
-      "apiVersion": "2014-04-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "location": "Australia East",
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/master/Default')]",
-      "properties": {
-        "auditingState": "Disabled"
-      },
-      "type": "Microsoft.Sql/servers/databases/auditingPolicies"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/master/Default')]",
-      "properties": {
-        "isAzureMonitorTargetEnabled": false,
-        "retentionDays": 0,
-        "state": "Disabled",
-        "storageAccountSubscriptionId": "00000000-0000-0000-0000-000000000000"
-      },
-      "type": "Microsoft.Sql/servers/databases/auditingSettings"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/master/Default')]",
-      "properties": {
-        "isAzureMonitorTargetEnabled": false,
-        "retentionDays": 0,
-        "state": "Disabled",
-        "storageAccountSubscriptionId": "00000000-0000-0000-0000-000000000000"
-      },
-      "type": "Microsoft.Sql/servers/databases/extendedAuditingSettings"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/master/Default')]",
-      "properties": {
-        "state": "Disabled"
-      },
-      "type": "Microsoft.Sql/servers/databases/geoBackupPolicies"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/master/Current')]",
-      "properties": {},
-      "type": "Microsoft.Sql/servers/databases/ledgerDigestUploads"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/master/Default')]",
-      "properties": {
-        "disabledAlerts": [
-          ""
-        ],
-        "emailAccountAdmins": false,
-        "emailAddresses": [
-          ""
-        ],
-        "retentionDays": 0,
-        "state": "Disabled"
-      },
-      "type": "Microsoft.Sql/servers/databases/securityAlertPolicies"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/master/Current')]",
-      "properties": {
-        "state": "Disabled"
-      },
-      "type": "Microsoft.Sql/servers/databases/transparentDataEncryption"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/master/Default')]",
-      "properties": {
-        "recurringScans": {
-          "emailSubscriptionAdmins": true,
-          "isEnabled": false
-        }
-      },
-      "type": "Microsoft.Sql/servers/databases/vulnerabilityAssessments"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/Default')]",
-      "properties": {
-        "isAzureMonitorTargetEnabled": false,
-        "isManagedIdentityInUse": false,
-        "state": "Disabled",
-        "storageAccountSubscriptionId": "00000000-0000-0000-0000-000000000000"
-      },
-      "type": "Microsoft.Sql/servers/devOpsAuditingSettings"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "kind": "servicemanaged",
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/current')]",
-      "properties": {
-        "autoRotationEnabled": false,
-        "serverKeyName": "ServiceManaged",
-        "serverKeyType": "ServiceManaged"
-      },
-      "type": "Microsoft.Sql/servers/encryptionProtector"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/Default')]",
-      "properties": {
-        "auditActionsAndGroups": [],
-        "isAzureMonitorTargetEnabled": false,
-        "isManagedIdentityInUse": false,
-        "isStorageSecondaryKeyInUse": false,
-        "retentionDays": 0,
-        "state": "Disabled",
-        "storageAccountSubscriptionId": "00000000-0000-0000-0000-000000000000"
-      },
-      "type": "Microsoft.Sql/servers/extendedAuditingSettings"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
       "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/AllowAllWindowsAzureIps')]",
       "properties": {
         "endIpAddress": "0.0.0.0",
@@ -1029,81 +420,12 @@
       "dependsOn": [
         "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
       ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/AllowAzureServices')]",
+      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/ClientIPAddress')]",
       "properties": {
-        "endIpAddress": "0.0.0.0",
-        "startIpAddress": "0.0.0.0"
+        "endIpAddress": "[parameters('sqlClientIpAddress')]",
+        "startIpAddress": "[parameters('sqlClientIpAddress')]"
       },
       "type": "Microsoft.Sql/servers/firewallRules"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/ClientIPAddress_2026-1-7_17-57-34')]",
-      "properties": {
-        "endIpAddress": "203.0.113.10",
-        "startIpAddress": "203.0.113.10"
-      },
-      "type": "Microsoft.Sql/servers/firewallRules"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "kind": "servicemanaged",
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/ServiceManaged')]",
-      "properties": {
-        "serverKeyType": "ServiceManaged"
-      },
-      "type": "Microsoft.Sql/servers/keys"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/Default')]",
-      "properties": {
-        "disabledAlerts": [
-          ""
-        ],
-        "emailAccountAdmins": false,
-        "emailAddresses": [
-          ""
-        ],
-        "retentionDays": 0,
-        "state": "Disabled"
-      },
-      "type": "Microsoft.Sql/servers/securityAlertPolicies"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/Default')]",
-      "properties": {
-        "state": "Disabled"
-      },
-      "type": "Microsoft.Sql/servers/sqlVulnerabilityAssessments"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/Default')]",
-      "properties": {
-        "recurringScans": {
-          "emailSubscriptionAdmins": true,
-          "isEnabled": false
-        },
-        "storageContainerPath": "[parameters('vulnerabilityAssessments_Default_storageContainerPath')]"
-      },
-      "type": "Microsoft.Sql/servers/vulnerabilityAssessments"
     },
     {
       "apiVersion": "2025-01-01",
@@ -1119,10 +441,6 @@
           "allowPermanentDelete": false,
           "enabled": false
         }
-      },
-      "sku": {
-        "name": "Standard_LRS",
-        "tier": "Standard"
       },
       "type": "Microsoft.Storage/storageAccounts/blobServices"
     },
@@ -1143,10 +461,6 @@
           "days": 7,
           "enabled": true
         }
-      },
-      "sku": {
-        "name": "Standard_LRS",
-        "tier": "Standard"
       },
       "type": "Microsoft.Storage/storageAccounts/fileServices"
     },
@@ -1196,7 +510,6 @@
         "clientCertEnabled": false,
         "clientCertMode": "Required",
         "containerSize": 1536,
-        "customDomainVerificationId": "REDACTED",
         "dailyMemoryTimeQuota": 0,
         "dnsConfiguration": {},
         "enabled": true,
@@ -1281,14 +594,10 @@
       "dependsOn": [
         "[resourceId('Microsoft.Web/sites', parameters('sites_func_contoso_erp_api_name'))]"
       ],
-      "location": "Australia East",
       "name": "[concat(parameters('sites_func_contoso_erp_api_name'), '/ftp')]",
       "properties": {
         "allow": false
       },
-      "tags": {
-        "hidden-link: /app-insights-resource-id": "[resourceId('microsoft.insights/components', parameters('components_func_contoso_erp_api_name'))]"
-      },
       "type": "Microsoft.Web/sites/basicPublishingCredentialsPolicies"
     },
     {
@@ -1296,14 +605,10 @@
       "dependsOn": [
         "[resourceId('Microsoft.Web/sites', parameters('sites_func_contoso_erp_api_name'))]"
       ],
-      "location": "Australia East",
       "name": "[concat(parameters('sites_func_contoso_erp_api_name'), '/scm')]",
       "properties": {
         "allow": false
       },
-      "tags": {
-        "hidden-link: /app-insights-resource-id": "[resourceId('microsoft.insights/components', parameters('components_func_contoso_erp_api_name'))]"
-      },
       "type": "Microsoft.Web/sites/basicPublishingCredentialsPolicies"
     },
     {
@@ -1311,7 +616,6 @@
       "dependsOn": [
         "[resourceId('Microsoft.Web/sites', parameters('sites_func_contoso_erp_api_name'))]"
       ],
-      "location": "Australia East",
       "name": "[concat(parameters('sites_func_contoso_erp_api_name'), '/web')]",
       "properties": {
         "acrUseManagedIdentityCreds": false,
@@ -1359,14 +663,12 @@
         "localMySqlEnabled": false,
         "logsDirectorySizeLimit": 35,
         "managedPipelineMode": "Integrated",
-        "managedServiceIdentityId": 120828,
         "minTlsVersion": "1.2",
         "minimumElasticInstanceCount": 1,
         "netFrameworkVersion": "v10.0",
         "numberOfWorkers": 1,
         "preWarmedInstanceCount": 0,
         "publicNetworkAccess": "Enabled",
-        "publishingUsername": "REDACTED",
         "remoteDebuggingEnabled": false,
         "remoteDebuggingVersion": "VS2022",
         "requestTracingEnabled": false,
@@ -1394,664 +696,7 @@
         "vnetRouteAllEnabled": false,
         "webSocketsEnabled": false
       },
-      "tags": {
-        "hidden-link: /app-insights-resource-id": "[resourceId('microsoft.insights/components', parameters('components_func_contoso_erp_api_name'))]"
-      },
       "type": "Microsoft.Web/sites/config"
-    },
-    {
-      "apiVersion": "2024-11-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Web/sites', parameters('sites_func_contoso_erp_api_name'))]"
-      ],
-      "location": "Australia East",
-      "name": "[concat(parameters('sites_func_contoso_erp_api_name'), '/04083894f30546da9d06a7c424e52c61')]",
-      "properties": {
-        "active": true,
-        "author": "N/A",
-        "author_email": "N/A",
-        "deployer": "az_cli_functions",
-        "end_time": "2026-03-06T21:11:17.3570815Z",
-        "message": "Created via a push deployment",
-        "start_time": "2026-03-06T21:11:16.0289512Z",
-        "status": 4
-      },
-      "type": "Microsoft.Web/sites/deployments"
-    },
-    {
-      "apiVersion": "2024-11-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Web/sites', parameters('sites_func_contoso_erp_api_name'))]"
-      ],
-      "location": "Australia East",
-      "name": "[concat(parameters('sites_func_contoso_erp_api_name'), '/3480b7089bab41e184b38b1abca38546')]",
-      "properties": {
-        "active": false,
-        "author": "N/A",
-        "author_email": "N/A",
-        "deployer": "az_cli_functions",
-        "end_time": "2026-01-08T08:26:11.3641322Z",
-        "message": "Created via a push deployment",
-        "start_time": "2026-01-08T08:26:09.9734917Z",
-        "status": 4
-      },
-      "type": "Microsoft.Web/sites/deployments"
-    },
-    {
-      "apiVersion": "2024-11-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Web/sites', parameters('sites_func_contoso_erp_api_name'))]"
-      ],
-      "location": "Australia East",
-      "name": "[concat(parameters('sites_func_contoso_erp_api_name'), '/7a8301cb20e34169b94a87f305219f38')]",
-      "properties": {
-        "active": false,
-        "author": "N/A",
-        "author_email": "N/A",
-        "deployer": "az_cli_functions",
-        "end_time": "2026-01-08T06:39:04.4311874Z",
-        "message": "Created via a push deployment",
-        "start_time": "2026-01-08T06:39:03.1655225Z",
-        "status": 4
-      },
-      "type": "Microsoft.Web/sites/deployments"
-    },
-    {
-      "apiVersion": "2024-11-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Web/sites', parameters('sites_func_contoso_erp_api_name'))]"
-      ],
-      "location": "Australia East",
-      "name": "[concat(parameters('sites_func_contoso_erp_api_name'), '/9005cb26768e4341a7b3ec973b0c2590')]",
-      "properties": {
-        "active": false,
-        "author": "N/A",
-        "author_email": "N/A",
-        "deployer": "az_cli_functions",
-        "end_time": "2026-01-08T07:22:57.7666896Z",
-        "message": "Created via a push deployment",
-        "start_time": "2026-01-08T07:22:56.4073176Z",
-        "status": 4
-      },
-      "type": "Microsoft.Web/sites/deployments"
-    },
-    {
-      "apiVersion": "2024-11-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Web/sites', parameters('sites_func_contoso_erp_api_name'))]"
-      ],
-      "location": "Australia East",
-      "name": "[concat(parameters('sites_func_contoso_erp_api_name'), '/ae02c858d30f43d69207222df3d4ec99')]",
-      "properties": {
-        "active": false,
-        "author": "N/A",
-        "author_email": "N/A",
-        "deployer": "az_cli_functions",
-        "end_time": "2026-01-08T07:15:33.6695286Z",
-        "message": "Created via a push deployment",
-        "start_time": "2026-01-08T07:15:32.3726745Z",
-        "status": 4
-      },
-      "type": "Microsoft.Web/sites/deployments"
-    },
-    {
-      "apiVersion": "2024-11-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Web/sites', parameters('sites_func_contoso_erp_api_name'))]"
-      ],
-      "location": "Australia East",
-      "name": "[concat(parameters('sites_func_contoso_erp_api_name'), '/b09e25db5dd34e1c8da8ee997dd9f7fb')]",
-      "properties": {
-        "active": false,
-        "author": "N/A",
-        "author_email": "N/A",
-        "deployer": "az_cli_functions",
-        "end_time": "2026-01-08T08:21:11.3614726Z",
-        "message": "Created via a push deployment",
-        "start_time": "2026-01-08T08:21:09.6427026Z",
-        "status": 4
-      },
-      "type": "Microsoft.Web/sites/deployments"
-    },
-    {
-      "apiVersion": "2024-11-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Web/sites', parameters('sites_func_contoso_erp_api_name'))]"
-      ],
-      "location": "Australia East",
-      "name": "[concat(parameters('sites_func_contoso_erp_api_name'), '/c16308ef25c749d18a37912060b6843a')]",
-      "properties": {
-        "active": false,
-        "author": "N/A",
-        "author_email": "N/A",
-        "deployer": "az_cli_functions",
-        "end_time": "2026-01-08T07:26:24.5441867Z",
-        "message": "Created via a push deployment",
-        "start_time": "2026-01-08T07:26:23.2785693Z",
-        "status": 4
-      },
-      "type": "Microsoft.Web/sites/deployments"
-    },
-    {
-      "apiVersion": "2024-11-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Web/sites', parameters('sites_func_contoso_erp_api_name'))]"
-      ],
-      "location": "Australia East",
-      "name": "[concat(parameters('sites_func_contoso_erp_api_name'), '/c294e102d7a54a579a8c433e1de45cea')]",
-      "properties": {
-        "active": false,
-        "author": "N/A",
-        "author_email": "N/A",
-        "deployer": "az_cli_functions",
-        "end_time": "2026-01-08T07:58:28.1833434Z",
-        "message": "Created via a push deployment",
-        "start_time": "2026-01-08T07:58:26.8858532Z",
-        "status": 4
-      },
-      "type": "Microsoft.Web/sites/deployments"
-    },
-    {
-      "apiVersion": "2024-11-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Web/sites', parameters('sites_func_contoso_erp_api_name'))]"
-      ],
-      "location": "Australia East",
-      "name": "[concat(parameters('sites_func_contoso_erp_api_name'), '/cd4c3507e62a4013ae2a485f2f5b885e')]",
-      "properties": {
-        "active": false,
-        "author": "N/A",
-        "author_email": "N/A",
-        "deployer": "az_cli_functions",
-        "end_time": "2026-01-08T08:13:01.2076353Z",
-        "message": "Created via a push deployment",
-        "start_time": "2026-01-08T08:12:59.8013524Z",
-        "status": 4
-      },
-      "type": "Microsoft.Web/sites/deployments"
-    },
-    {
-      "apiVersion": "2024-11-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Web/sites', parameters('sites_func_contoso_erp_api_name'))]"
-      ],
-      "location": "Australia East",
-      "name": "[concat(parameters('sites_func_contoso_erp_api_name'), '/ea60c913079241d997c86d671e7a2514')]",
-      "properties": {
-        "active": false,
-        "author": "N/A",
-        "author_email": "N/A",
-        "deployer": "az_cli_functions",
-        "end_time": "2026-01-08T08:36:58.9335499Z",
-        "message": "Created via a push deployment",
-        "start_time": "2026-01-08T08:36:57.6522771Z",
-        "status": 4
-      },
-      "type": "Microsoft.Web/sites/deployments"
-    },
-    {
-      "apiVersion": "2024-11-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Web/sites', parameters('sites_func_contoso_erp_api_name'))]"
-      ],
-      "location": "Australia East",
-      "name": "[concat(parameters('sites_func_contoso_erp_api_name'), '/GetComplianceById')]",
-      "properties": {
-        "config": {
-          "bindings": [
-            {
-              "authLevel": "Function",
-              "direction": "In",
-              "methods": [
-                "get"
-              ],
-              "name": "req",
-              "route": "odata/ComplianceRegistry({id})",
-              "type": "httpTrigger"
-            },
-            {
-              "direction": "Out",
-              "name": "$return",
-              "type": "http"
-            }
-          ],
-          "entryPoint": "ContosoErpODataApi.Functions.ODataFunctions.GetComplianceById",
-          "functionDirectory": "",
-          "language": "dotnet-isolated",
-          "name": "GetComplianceById",
-          "scriptFile": "ContosoErpODataApi.dll"
-        },
-        "href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/functions/GetComplianceById')]",
-        "invoke_url_template": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/api/odata/complianceregistry({id})')]",
-        "isDisabled": false,
-        "language": "dotnet-isolated",
-        "script_href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/vfs/site/wwwroot/ContosoErpODataApi.dll')]",
-        "test_data_href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/vfs/data/Functions/sampledata/GetComplianceById.dat')]"
-      },
-      "type": "Microsoft.Web/sites/functions"
-    },
-    {
-      "apiVersion": "2024-11-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Web/sites', parameters('sites_func_contoso_erp_api_name'))]"
-      ],
-      "location": "Australia East",
-      "name": "[concat(parameters('sites_func_contoso_erp_api_name'), '/GetComplianceRecords')]",
-      "properties": {
-        "config": {
-          "bindings": [
-            {
-              "authLevel": "Function",
-              "direction": "In",
-              "methods": [
-                "get"
-              ],
-              "name": "req",
-              "route": "odata/ComplianceRegistry",
-              "type": "httpTrigger"
-            },
-            {
-              "direction": "Out",
-              "name": "$return",
-              "type": "http"
-            }
-          ],
-          "entryPoint": "ContosoErpODataApi.Functions.ODataFunctions.GetComplianceRecords",
-          "functionDirectory": "",
-          "language": "dotnet-isolated",
-          "name": "GetComplianceRecords",
-          "scriptFile": "ContosoErpODataApi.dll"
-        },
-        "href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/functions/GetComplianceRecords')]",
-        "invoke_url_template": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/api/odata/complianceregistry')]",
-        "isDisabled": false,
-        "language": "dotnet-isolated",
-        "script_href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/vfs/site/wwwroot/ContosoErpODataApi.dll')]",
-        "test_data_href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/vfs/data/Functions/sampledata/GetComplianceRecords.dat')]"
-      },
-      "type": "Microsoft.Web/sites/functions"
-    },
-    {
-      "apiVersion": "2024-11-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Web/sites', parameters('sites_func_contoso_erp_api_name'))]"
-      ],
-      "location": "Australia East",
-      "name": "[concat(parameters('sites_func_contoso_erp_api_name'), '/GetMetadata')]",
-      "properties": {
-        "config": {
-          "bindings": [
-            {
-              "authLevel": "Function",
-              "direction": "In",
-              "methods": [
-                "get"
-              ],
-              "name": "req",
-              "route": "odata/$metadata",
-              "type": "httpTrigger"
-            },
-            {
-              "direction": "Out",
-              "name": "$return",
-              "type": "http"
-            }
-          ],
-          "entryPoint": "ContosoErpODataApi.Functions.ODataFunctions.GetMetadata",
-          "functionDirectory": "",
-          "language": "dotnet-isolated",
-          "name": "GetMetadata",
-          "scriptFile": "ContosoErpODataApi.dll"
-        },
-        "href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/functions/GetMetadata')]",
-        "invoke_url_template": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/api/odata/$metadata')]",
-        "isDisabled": false,
-        "language": "dotnet-isolated",
-        "script_href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/vfs/site/wwwroot/ContosoErpODataApi.dll')]",
-        "test_data_href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/vfs/data/Functions/sampledata/GetMetadata.dat')]"
-      },
-      "type": "Microsoft.Web/sites/functions"
-    },
-    {
-      "apiVersion": "2024-11-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Web/sites', parameters('sites_func_contoso_erp_api_name'))]"
-      ],
-      "location": "Australia East",
-      "name": "[concat(parameters('sites_func_contoso_erp_api_name'), '/GetVendorById')]",
-      "properties": {
-        "config": {
-          "bindings": [
-            {
-              "authLevel": "Function",
-              "direction": "In",
-              "methods": [
-                "get"
-              ],
-              "name": "req",
-              "route": "odata/VendorMaster({id})",
-              "type": "httpTrigger"
-            },
-            {
-              "direction": "Out",
-              "name": "$return",
-              "type": "http"
-            }
-          ],
-          "entryPoint": "ContosoErpODataApi.Functions.ODataFunctions.GetVendorById",
-          "functionDirectory": "",
-          "language": "dotnet-isolated",
-          "name": "GetVendorById",
-          "scriptFile": "ContosoErpODataApi.dll"
-        },
-        "href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/functions/GetVendorById')]",
-        "invoke_url_template": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/api/odata/vendormaster({id})')]",
-        "isDisabled": false,
-        "language": "dotnet-isolated",
-        "script_href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/vfs/site/wwwroot/ContosoErpODataApi.dll')]",
-        "test_data_href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/vfs/data/Functions/sampledata/GetVendorById.dat')]"
-      },
-      "type": "Microsoft.Web/sites/functions"
-    },
-    {
-      "apiVersion": "2024-11-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Web/sites', parameters('sites_func_contoso_erp_api_name'))]"
-      ],
-      "location": "Australia East",
-      "name": "[concat(parameters('sites_func_contoso_erp_api_name'), '/GetVendors')]",
-      "properties": {
-        "config": {
-          "bindings": [
-            {
-              "authLevel": "Function",
-              "direction": "In",
-              "methods": [
-                "get"
-              ],
-              "name": "req",
-              "route": "odata/VendorMaster",
-              "type": "httpTrigger"
-            },
-            {
-              "direction": "Out",
-              "name": "$return",
-              "type": "http"
-            }
-          ],
-          "entryPoint": "ContosoErpODataApi.Functions.ODataFunctions.GetVendors",
-          "functionDirectory": "",
-          "language": "dotnet-isolated",
-          "name": "GetVendors",
-          "scriptFile": "ContosoErpODataApi.dll"
-        },
-        "href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/functions/GetVendors')]",
-        "invoke_url_template": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/api/odata/vendormaster')]",
-        "isDisabled": false,
-        "language": "dotnet-isolated",
-        "script_href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/vfs/site/wwwroot/ContosoErpODataApi.dll')]",
-        "test_data_href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/vfs/data/Functions/sampledata/GetVendors.dat')]"
-      },
-      "type": "Microsoft.Web/sites/functions"
-    },
-    {
-      "apiVersion": "2024-11-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Web/sites', parameters('sites_func_contoso_erp_api_name'))]"
-      ],
-      "location": "Australia East",
-      "name": "[concat(parameters('sites_func_contoso_erp_api_name'), '/', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net')]",
-      "properties": {
-        "hostNameType": "Verified",
-        "siteName": "[parameters('sites_func_contoso_erp_api_name')]"
-      },
-      "type": "Microsoft.Web/sites/hostNameBindings"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers/databases', parameters('servers_sql_contoso_demo_abc123_name'), 'ContosoERP')]",
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/ContosoERP/Default')]",
-      "properties": {
-        "state": "Disabled"
-      },
-      "type": "Microsoft.Sql/servers/databases/advancedThreatProtectionSettings"
-    },
-    {
-      "apiVersion": "2014-04-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers/databases', parameters('servers_sql_contoso_demo_abc123_name'), 'ContosoERP')]",
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/ContosoERP/CreateIndex')]",
-      "properties": {
-        "autoExecuteValue": "Disabled"
-      },
-      "type": "Microsoft.Sql/servers/databases/advisors"
-    },
-    {
-      "apiVersion": "2014-04-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers/databases', parameters('servers_sql_contoso_demo_abc123_name'), 'ContosoERP')]",
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/ContosoERP/DbParameterization')]",
-      "properties": {
-        "autoExecuteValue": "Disabled"
-      },
-      "type": "Microsoft.Sql/servers/databases/advisors"
-    },
-    {
-      "apiVersion": "2014-04-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers/databases', parameters('servers_sql_contoso_demo_abc123_name'), 'ContosoERP')]",
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/ContosoERP/DefragmentIndex')]",
-      "properties": {
-        "autoExecuteValue": "Disabled"
-      },
-      "type": "Microsoft.Sql/servers/databases/advisors"
-    },
-    {
-      "apiVersion": "2014-04-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers/databases', parameters('servers_sql_contoso_demo_abc123_name'), 'ContosoERP')]",
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/ContosoERP/DropIndex')]",
-      "properties": {
-        "autoExecuteValue": "Disabled"
-      },
-      "type": "Microsoft.Sql/servers/databases/advisors"
-    },
-    {
-      "apiVersion": "2014-04-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers/databases', parameters('servers_sql_contoso_demo_abc123_name'), 'ContosoERP')]",
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/ContosoERP/ForceLastGoodPlan')]",
-      "properties": {
-        "autoExecuteValue": "Enabled"
-      },
-      "type": "Microsoft.Sql/servers/databases/advisors"
-    },
-    {
-      "apiVersion": "2014-04-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers/databases', parameters('servers_sql_contoso_demo_abc123_name'), 'ContosoERP')]",
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "location": "Australia East",
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/ContosoERP/Default')]",
-      "properties": {
-        "auditingState": "Disabled"
-      },
-      "type": "Microsoft.Sql/servers/databases/auditingPolicies"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers/databases', parameters('servers_sql_contoso_demo_abc123_name'), 'ContosoERP')]",
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/ContosoERP/Default')]",
-      "properties": {
-        "isAzureMonitorTargetEnabled": false,
-        "retentionDays": 0,
-        "state": "Disabled",
-        "storageAccountSubscriptionId": "00000000-0000-0000-0000-000000000000"
-      },
-      "type": "Microsoft.Sql/servers/databases/auditingSettings"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers/databases', parameters('servers_sql_contoso_demo_abc123_name'), 'ContosoERP')]",
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/ContosoERP/default')]",
-      "properties": {
-        "monthlyRetention": "PT0S",
-        "weekOfYear": 0,
-        "weeklyRetention": "PT0S",
-        "yearlyRetention": "PT0S"
-      },
-      "type": "Microsoft.Sql/servers/databases/backupLongTermRetentionPolicies"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers/databases', parameters('servers_sql_contoso_demo_abc123_name'), 'ContosoERP')]",
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/ContosoERP/default')]",
-      "properties": {
-        "diffBackupIntervalInHours": 12,
-        "retentionDays": 7
-      },
-      "type": "Microsoft.Sql/servers/databases/backupShortTermRetentionPolicies"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers/databases', parameters('servers_sql_contoso_demo_abc123_name'), 'ContosoERP')]",
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/ContosoERP/Default')]",
-      "properties": {
-        "isAzureMonitorTargetEnabled": false,
-        "retentionDays": 0,
-        "state": "Disabled",
-        "storageAccountSubscriptionId": "00000000-0000-0000-0000-000000000000"
-      },
-      "type": "Microsoft.Sql/servers/databases/extendedAuditingSettings"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers/databases', parameters('servers_sql_contoso_demo_abc123_name'), 'ContosoERP')]",
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/ContosoERP/Default')]",
-      "properties": {
-        "state": "Disabled"
-      },
-      "type": "Microsoft.Sql/servers/databases/geoBackupPolicies"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers/databases', parameters('servers_sql_contoso_demo_abc123_name'), 'ContosoERP')]",
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/ContosoERP/Current')]",
-      "properties": {},
-      "type": "Microsoft.Sql/servers/databases/ledgerDigestUploads"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers/databases', parameters('servers_sql_contoso_demo_abc123_name'), 'ContosoERP')]",
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/ContosoERP/Default')]",
-      "properties": {
-        "disabledAlerts": [
-          ""
-        ],
-        "emailAccountAdmins": false,
-        "emailAddresses": [
-          ""
-        ],
-        "retentionDays": 0,
-        "state": "Disabled"
-      },
-      "type": "Microsoft.Sql/servers/databases/securityAlertPolicies"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers/databases', parameters('servers_sql_contoso_demo_abc123_name'), 'ContosoERP')]",
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/ContosoERP/Current')]",
-      "properties": {
-        "state": "Enabled"
-      },
-      "type": "Microsoft.Sql/servers/databases/transparentDataEncryption"
-    },
-    {
-      "apiVersion": "2024-05-01-preview",
-      "dependsOn": [
-        "[resourceId('Microsoft.Sql/servers/databases', parameters('servers_sql_contoso_demo_abc123_name'), 'ContosoERP')]",
-        "[resourceId('Microsoft.Sql/servers', parameters('servers_sql_contoso_demo_abc123_name'))]"
-      ],
-      "name": "[concat(parameters('servers_sql_contoso_demo_abc123_name'), '/ContosoERP/Default')]",
-      "properties": {
-        "recurringScans": {
-          "emailSubscriptionAdmins": true,
-          "isEnabled": false
-        }
-      },
-      "type": "Microsoft.Sql/servers/databases/vulnerabilityAssessments"
-    },
-    {
-      "apiVersion": "2025-01-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Storage/storageAccounts/blobServices', parameters('storageAccounts_stcontosoerpfunc_name'), 'default')]",
-        "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccounts_stcontosoerpfunc_name'))]"
-      ],
-      "name": "[concat(parameters('storageAccounts_stcontosoerpfunc_name'), '/default/azure-webjobs-hosts')]",
-      "properties": {
-        "defaultEncryptionScope": "$account-encryption-key",
-        "denyEncryptionScopeOverride": false,
-        "immutableStorageWithVersioning": {
-          "enabled": false
-        },
-        "publicAccess": "None"
-      },
-      "type": "Microsoft.Storage/storageAccounts/blobServices/containers"
-    },
-    {
-      "apiVersion": "2025-01-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Storage/storageAccounts/blobServices', parameters('storageAccounts_stcontosoerpfunc_name'), 'default')]",
-        "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccounts_stcontosoerpfunc_name'))]"
-      ],
-      "name": "[concat(parameters('storageAccounts_stcontosoerpfunc_name'), '/default/azure-webjobs-secrets')]",
-      "properties": {
-        "defaultEncryptionScope": "$account-encryption-key",
-        "denyEncryptionScopeOverride": false,
-        "immutableStorageWithVersioning": {
-          "enabled": false
-        },
-        "publicAccess": "None"
-      },
-      "type": "Microsoft.Storage/storageAccounts/blobServices/containers"
     },
     {
       "apiVersion": "2025-01-01",
@@ -2062,40 +707,9 @@
       "name": "[concat(parameters('storageAccounts_stcontosoerpfunc_name'), '/default/func-contoso-erp-apia3861ef10df0')]",
       "properties": {
         "accessTier": "TransactionOptimized",
-        "enabledProtocols": "SMB",
-        "shareQuota": 102400
+        "enabledProtocols": "SMB"
       },
       "type": "Microsoft.Storage/storageAccounts/fileServices/shares"
-    },
-    {
-      "apiVersion": "2025-01-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Storage/storageAccounts/tableServices', parameters('storageAccounts_stcontosoerpfunc_name'), 'default')]",
-        "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccounts_stcontosoerpfunc_name'))]"
-      ],
-      "name": "[concat(parameters('storageAccounts_stcontosoerpfunc_name'), '/default/AzureFunctionsDiagnosticEvents202601')]",
-      "properties": {},
-      "type": "Microsoft.Storage/storageAccounts/tableServices/tables"
-    },
-    {
-      "apiVersion": "2025-01-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Storage/storageAccounts/tableServices', parameters('storageAccounts_stcontosoerpfunc_name'), 'default')]",
-        "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccounts_stcontosoerpfunc_name'))]"
-      ],
-      "name": "[concat(parameters('storageAccounts_stcontosoerpfunc_name'), '/default/AzureFunctionsDiagnosticEvents202602')]",
-      "properties": {},
-      "type": "Microsoft.Storage/storageAccounts/tableServices/tables"
-    },
-    {
-      "apiVersion": "2025-01-01",
-      "dependsOn": [
-        "[resourceId('Microsoft.Storage/storageAccounts/tableServices', parameters('storageAccounts_stcontosoerpfunc_name'), 'default')]",
-        "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccounts_stcontosoerpfunc_name'))]"
-      ],
-      "name": "[concat(parameters('storageAccounts_stcontosoerpfunc_name'), '/default/AzureFunctionsDiagnosticEvents202603')]",
-      "properties": {},
-      "type": "Microsoft.Storage/storageAccounts/tableServices/tables"
     },
     {
       "apiVersion": "2024-07-01",
@@ -2104,7 +718,6 @@
         "[resourceId('Microsoft.Network/virtualNetworks/subnets', parameters('virtualNetworks_PAD_Demo_VMVNET_name'), 'PAD-Demo-VMSubnet')]",
         "[resourceId('Microsoft.Network/networkSecurityGroups', parameters('networkSecurityGroups_PAD_Demo_VMNSG_name'))]"
       ],
-      "kind": "Regular",
       "location": "australiaeast",
       "name": "[parameters('networkInterfaces_PAD_Demo_VMVMNic_name')]",
       "properties": {

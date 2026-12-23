@@ -75,9 +75,22 @@ Risk scoring uses configurable weights/thresholds from contoso_apiconfig. Virtua
 
 Solution file: `Solutions/ContosoVendorDemo_1_0_0_4.zip`. It contains plugin version 1.0.0.0, so import it first, and update the assembly after every import. It also contains the data source, but no key, so check the address and the key after every import.
 
-**Azure resources:** `Infrastructure/rg-contoso-vendor-demo-template.json` is an export of the resource group. It asks for the Microsoft Entra administrator of the database server (`sqlEntraAdministratorName`, `sqlEntraAdministratorObjectId`) and for the address range that can reach the demo machine by remote desktop (`rdpSourceAddressPrefix`). It is not enough to build a new environment: among other things, it lacks the passwords of the database server and the demo machine, and the table `ERP_VendorMaster`.
+**Azure resources:** `Infrastructure/rg-contoso-vendor-demo-template.json` creates the function app with its storage account and Application Insights, the database server with the database `ContosoERP`, and the demo machine, all in Australia East. It is meant for a new resource group. Run these in this folder:
 
-A deployment replaces all settings of the function app, so publish the functions afterwards. The function app signs in to the database with its own identity, which needs read access: run `Code/ContosoErpODataApi/setup-sql-access.ps1` as the administrator of the database server, from an address that its firewall allows. Do this before the deployment if the function app already has an identity, otherwise after it.
+```bash
+az group create --name <resource-group> --location australiaeast
+az deployment group create --resource-group <resource-group> --template-file Infrastructure/rg-contoso-vendor-demo-template.json
+```
+
+The second command asks for the names of the resources, the SQL login and the Microsoft Entra administrator of the database server, the passwords of this login and of the demo machine, and the addresses that can reach the server and the machine. The names of the function app, the database server and the storage account must be unique in Azure. Then set up the database as the Microsoft Entra administrator, from the address in `sqlClientIpAddress`:
+1. In the Azure portal, open the query editor of the database and run `Code/ContosoErpODataApi/create-vendor-table.sql`. The table is empty at first. It needs one row for each vendor, with the vendor number from Dataverse.
+2. Run `Code/ContosoErpODataApi/setup-sql-access.ps1`. The function app signs in to the database with its own identity, and the script gives this identity read access. It looks the identity up in Microsoft Entra ID, which members of the tenant can do by default and guests cannot. Run it again if it could not connect because the database was paused, and whenever the function app was deleted and created again, because the app then has a new identity.
+
+In an existing resource group, first run the second command with `what-if` instead of `create`. It shows what a deployment would change, without changing anything. Every resource in the template gets exactly the settings of the template, so what was changed by hand is usually lost. Resources that are not in the template stay, such as old firewall rules of the database server. Also note:
+- All settings of the function app are replaced, so publish the functions afterwards. If the app already has an identity, run the access script before the deployment, as the current administrator of the database server and from an address that its firewall already allows.
+- The Microsoft Entra administrator of the database server and the password of its SQL login are replaced.
+- Application Insights writes to the workspace of the template from then on. Older data stays in the previous one.
+- A demo machine of another size is resized and restarted. The deployment fails if that size has a temporary disk, as `Standard_D2s_v3` does, or if the machine has another image. Enter the password that the machine already has.
 
 **Function key:** Enter it in Dataverse before you publish the functions, because both virtual tables stop answering without it:
 1. In the function app, create a host key under App keys. It works for all five functions.
