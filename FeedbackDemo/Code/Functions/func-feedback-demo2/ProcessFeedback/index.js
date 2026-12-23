@@ -124,7 +124,9 @@ module.exports = async function (context, mySbMsg) {
             processingLog.stages.push({ stage: 5, name: 'Entity Extraction', status: 'Failed', error: error.message, timestamp: new Date().toISOString() });
         }
 
-        const autoResponse = await generateAutoResponse(feedback.customerName, textToAnalyze, sentimentInfo.label, entities, context);
+        // Mixed feedback also has a complaint. When it counts as positive, it gets the neutral reply.
+        const replySentiment = isMixed && sentiment === 'positive' ? 'Neutral' : sentimentInfo.label;
+        const autoResponse = await generateAutoResponse(feedback.customerName, textToAnalyze, replySentiment, entities, context);
         enrichedFeedback.autoResponse = autoResponse;
         processingLog.stages.push({ stage: 6, name: 'Auto-Response Generation', status: 'Success', result: { responseLength: autoResponse.length }, timestamp: new Date().toISOString() });
 
