@@ -2278,14 +2278,58 @@
         "definition": {
           "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
           "actions": {
-            "Build_Email_Body": {
-              "inputs": "@concat(\n  replace(body('Parse_Feedback_Data')?['autoResponse'], decodeUriComponent('%0A'), '<br>'),\n  '<br><br>---<br><strong>Feedback Reference:</strong> ',\n  outputs('Update_Dataverse_Record')?['body/new_feedbackid'],\n  '<br><strong>Submitted:</strong> ',\n  formatDateTime(body('Parse_Feedback_Data')?['submittedOn'], 'MMMM dd, yyyy ')\n)",
+            "Check_Auto_Response": {
+              "actions": {
+                "Build_Email_Body": {
+                  "inputs": "@concat(\n  replace(coalesce(body('Parse_Feedback_Data')?['autoResponse'], ''), decodeUriComponent('%0A'), '<br>'),\n  '<br><br>---<br><strong>Feedback Reference:</strong> ',\n  outputs('Update_Dataverse_Record')?['body/new_feedbackid'],\n  '<br><strong>Submitted:</strong> ',\n  formatDateTime(body('Parse_Feedback_Data')?['submittedOn'], 'MMMM dd, yyyy ')\n)",
+                  "runAfter": {},
+                  "type": "Compose"
+                },
+                "Send_Thank_You_Email": {
+                  "inputs": {
+                    "body": {
+                      "Body": "<p class=\"editor-paragraph\">@{outputs('Build_Email_Body')}</p>",
+                      "Importance": "Normal",
+                      "Subject": "Thank you for your feedback!",
+                      "To": "@{body('Update_Dataverse_Record')?['new_customeremail']}"
+                    },
+                    "host": {
+                      "connection": {
+                        "name": "@parameters('$connections')['office365']['connectionId']"
+                      }
+                    },
+                    "method": "post",
+                    "path": "/v2/Mail"
+                  },
+                  "runAfter": {
+                    "Build_Email_Body": [
+                      "Succeeded"
+                    ]
+                  },
+                  "type": "ApiConnection"
+                }
+              },
+              "else": {
+                "actions": {}
+              },
+              "expression": {
+                "and": [
+                  {
+                    "not": {
+                      "equals": [
+                        "@trim(coalesce(body('Parse_Feedback_Data')?['autoResponse'], ''))",
+                        ""
+                      ]
+                    }
+                  }
+                ]
+              },
               "runAfter": {
                 "Update_Dataverse_Record": [
                   "Succeeded"
                 ]
               },
-              "type": "Compose"
+              "type": "If"
             },
             "Parse_Feedback_Data": {
               "inputs": {
@@ -2382,29 +2426,6 @@
               "runAfter": {},
               "type": "ParseJson"
             },
-            "Send_Thank_You_Email": {
-              "inputs": {
-                "body": {
-                  "Body": "<p class=\"editor-paragraph\">@{outputs('Build_Email_Body')}</p>",
-                  "Importance": "Normal",
-                  "Subject": "Thank you for your feedback!",
-                  "To": "@{body('Update_Dataverse_Record')?['new_customeremail']}"
-                },
-                "host": {
-                  "connection": {
-                    "name": "@parameters('$connections')['office365']['connectionId']"
-                  }
-                },
-                "method": "post",
-                "path": "/v2/Mail"
-              },
-              "runAfter": {
-                "Build_Email_Body": [
-                  "Succeeded"
-                ]
-              },
-              "type": "ApiConnection"
-            },
             "Update_Dataverse_Record": {
               "inputs": {
                 "body": {
@@ -2413,6 +2434,7 @@
                   "new_entities": "@body('Parse_Feedback_Data')?['entities']",
                   "new_languageconfidence": "@body('Parse_Feedback_Data')?['languageConfidence']",
                   "new_originaltext": "@body('Parse_Feedback_Data')?['originalText']",
+                  "new_priority": "@body('Parse_Feedback_Data')?['priorityValue']",
                   "new_processingstages": "@body('Parse_Feedback_Data')?['processingLog']",
                   "new_sentimentcategory": "@body('Parse_Feedback_Data')?['sentimentCategoryValue']",
                   "new_sentimentscore": "@float(body('Parse_Feedback_Data')?['sentimentScore'])",
