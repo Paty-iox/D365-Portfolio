@@ -2,7 +2,6 @@
   "name": "apexclaims-functions",
   "version": "1.0.0",
   "description": "Azure Functions for Apex Claims - Fraud Detection, Geocoding, Weather Lookup",
-  "main": "index.js",
   "scripts": {
     "start": "func start",
     "test": "jest"
