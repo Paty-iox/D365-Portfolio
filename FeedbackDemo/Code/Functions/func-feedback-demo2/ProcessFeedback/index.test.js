@@ -72,6 +72,14 @@ describe('ProcessFeedback Azure Function', () => {
         expect(context.log).toHaveBeenCalledWith('Complete:', FEEDBACK.id, '|', 'Negative', '|', 'Critical');
     });
 
+    test('keeps a character whole that arrives in parts', async () => {
+        const requests = fakeServices({ language: GERMAN, translation: json([{ translations: [{ text: 'The café was closed.' }] }]) });
+
+        await run();
+
+        expect(sentMessages(requests)[0].translatedText).toBe('The café was closed.');
+    });
+
     describe('when the message cannot be sent', () => {
         // Only the first send fails, so a second message in place of the analysis would get through.
         test.each([
