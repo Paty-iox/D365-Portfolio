@@ -264,6 +264,8 @@ function post(service, url, headers, body, timeout = API_TIMEOUT_MS) {
 
         const req = https.request(options, (res) => {
             let data = '';
+            // A character can be split over two chunks.
+            res.setEncoding('utf8');
             res.on('error', reject);
             res.on('data', (chunk) => { data += chunk; });
             res.on('end', () => {
