@@ -32,6 +32,29 @@ jobs:
       - name: Run Contoso.VendorRisk.Plugins tests
         run: dotnet test ContosoDemo/Code/Contoso.VendorRisk.Plugins.Tests -- RunConfiguration.TreatNoTestsAsError=true
 
+  odata-service-tests:
+    name: OData Service Tests
+    runs-on: ubuntu-latest
+
+    # A package with a known high or critical vulnerability fails the build
+    env:
+      NuGetAuditMode: all
+      WarningsAsErrors: NU1903;NU1904
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build ContosoErpODataApi (Release)
+        run: dotnet build ContosoDemo/Code/ContosoErpODataApi --configuration Release
+
+      - name: Run ContosoErpODataApi tests
+        run: dotnet test ContosoDemo/Code/ContosoErpODataApi.Tests --configuration Release -- RunConfiguration.TreatNoTestsAsError=true
+
   function-tests:
     name: Azure Function Tests
     runs-on: ubuntu-latest

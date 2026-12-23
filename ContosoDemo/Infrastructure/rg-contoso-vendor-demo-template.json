@@ -1317,7 +1317,7 @@
         "managedServiceIdentityId": 120828,
         "minTlsVersion": "1.2",
         "minimumElasticInstanceCount": 1,
-        "netFrameworkVersion": "v8.0",
+        "netFrameworkVersion": "v10.0",
         "numberOfWorkers": 1,
         "preWarmedInstanceCount": 0,
         "publicNetworkAccess": "Enabled",
@@ -1576,12 +1576,12 @@
           "name": "GetComplianceById",
           "scriptFile": "ContosoErpODataApi.dll"
         },
-        "href": "https://func-contoso-erp-api.azurewebsites.net/admin/functions/GetComplianceById",
-        "invoke_url_template": "https://func-contoso-erp-api.azurewebsites.net/api/odata/complianceregistry({id})",
+        "href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/functions/GetComplianceById')]",
+        "invoke_url_template": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/api/odata/complianceregistry({id})')]",
         "isDisabled": false,
         "language": "dotnet-isolated",
-        "script_href": "https://func-contoso-erp-api.azurewebsites.net/admin/vfs/site/wwwroot/ContosoErpODataApi.dll",
-        "test_data_href": "https://func-contoso-erp-api.azurewebsites.net/admin/vfs/data/Functions/sampledata/GetComplianceById.dat"
+        "script_href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/vfs/site/wwwroot/ContosoErpODataApi.dll')]",
+        "test_data_href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/vfs/data/Functions/sampledata/GetComplianceById.dat')]"
       },
       "type": "Microsoft.Web/sites/functions"
     },
@@ -1617,12 +1617,12 @@
           "name": "GetComplianceRecords",
           "scriptFile": "ContosoErpODataApi.dll"
         },
-        "href": "https://func-contoso-erp-api.azurewebsites.net/admin/functions/GetComplianceRecords",
-        "invoke_url_template": "https://func-contoso-erp-api.azurewebsites.net/api/odata/complianceregistry",
+        "href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/functions/GetComplianceRecords')]",
+        "invoke_url_template": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/api/odata/complianceregistry')]",
         "isDisabled": false,
         "language": "dotnet-isolated",
-        "script_href": "https://func-contoso-erp-api.azurewebsites.net/admin/vfs/site/wwwroot/ContosoErpODataApi.dll",
-        "test_data_href": "https://func-contoso-erp-api.azurewebsites.net/admin/vfs/data/Functions/sampledata/GetComplianceRecords.dat"
+        "script_href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/vfs/site/wwwroot/ContosoErpODataApi.dll')]",
+        "test_data_href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/vfs/data/Functions/sampledata/GetComplianceRecords.dat')]"
       },
       "type": "Microsoft.Web/sites/functions"
     },
@@ -1658,12 +1658,12 @@
           "name": "GetMetadata",
           "scriptFile": "ContosoErpODataApi.dll"
         },
-        "href": "https://func-contoso-erp-api.azurewebsites.net/admin/functions/GetMetadata",
-        "invoke_url_template": "https://func-contoso-erp-api.azurewebsites.net/api/odata/$metadata",
+        "href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/functions/GetMetadata')]",
+        "invoke_url_template": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/api/odata/$metadata')]",
         "isDisabled": false,
         "language": "dotnet-isolated",
-        "script_href": "https://func-contoso-erp-api.azurewebsites.net/admin/vfs/site/wwwroot/ContosoErpODataApi.dll",
-        "test_data_href": "https://func-contoso-erp-api.azurewebsites.net/admin/vfs/data/Functions/sampledata/GetMetadata.dat"
+        "script_href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/vfs/site/wwwroot/ContosoErpODataApi.dll')]",
+        "test_data_href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/vfs/data/Functions/sampledata/GetMetadata.dat')]"
       },
       "type": "Microsoft.Web/sites/functions"
     },
@@ -1699,12 +1699,12 @@
           "name": "GetVendorById",
           "scriptFile": "ContosoErpODataApi.dll"
         },
-        "href": "https://func-contoso-erp-api.azurewebsites.net/admin/functions/GetVendorById",
-        "invoke_url_template": "https://func-contoso-erp-api.azurewebsites.net/api/odata/vendormaster({id})",
+        "href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/functions/GetVendorById')]",
+        "invoke_url_template": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/api/odata/vendormaster({id})')]",
         "isDisabled": false,
         "language": "dotnet-isolated",
-        "script_href": "https://func-contoso-erp-api.azurewebsites.net/admin/vfs/site/wwwroot/ContosoErpODataApi.dll",
-        "test_data_href": "https://func-contoso-erp-api.azurewebsites.net/admin/vfs/data/Functions/sampledata/GetVendorById.dat"
+        "script_href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/vfs/site/wwwroot/ContosoErpODataApi.dll')]",
+        "test_data_href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/vfs/data/Functions/sampledata/GetVendorById.dat')]"
       },
       "type": "Microsoft.Web/sites/functions"
     },
@@ -1740,12 +1740,12 @@
           "name": "GetVendors",
           "scriptFile": "ContosoErpODataApi.dll"
         },
-        "href": "https://func-contoso-erp-api.azurewebsites.net/admin/functions/GetVendors",
-        "invoke_url_template": "https://func-contoso-erp-api.azurewebsites.net/api/odata/vendormaster",
+        "href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/functions/GetVendors')]",
+        "invoke_url_template": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/api/odata/vendormaster')]",
         "isDisabled": false,
         "language": "dotnet-isolated",
-        "script_href": "https://func-contoso-erp-api.azurewebsites.net/admin/vfs/site/wwwroot/ContosoErpODataApi.dll",
-        "test_data_href": "https://func-contoso-erp-api.azurewebsites.net/admin/vfs/data/Functions/sampledata/GetVendors.dat"
+        "script_href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/vfs/site/wwwroot/ContosoErpODataApi.dll')]",
+        "test_data_href": "[concat('https://', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net/admin/vfs/data/Functions/sampledata/GetVendors.dat')]"
       },
       "type": "Microsoft.Web/sites/functions"
     },
@@ -1758,7 +1758,7 @@
       "name": "[concat(parameters('sites_func_contoso_erp_api_name'), '/', parameters('sites_func_contoso_erp_api_name'), '.azurewebsites.net')]",
       "properties": {
         "hostNameType": "Verified",
-        "siteName": "func-contoso-erp-api"
+        "siteName": "[parameters('sites_func_contoso_erp_api_name')]"
       },
       "type": "Microsoft.Web/sites/hostNameBindings"
     },

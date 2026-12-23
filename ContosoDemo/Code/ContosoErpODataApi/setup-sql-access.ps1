@@ -1,7 +1,7 @@
 # Setup SQL access for Function App managed identity
 #
 # Usage:
-#   ./setup-sql-access.ps1 -SqlServerName <server-name> [-DatabaseName ContosoERP] [-FunctionAppName func-contoso-erp-api]
+#   ./setup-sql-access.ps1 -SqlServerName <server-name> -FunctionAppName <function-app-name> [-DatabaseName ContosoERP]
 param(
     # Azure SQL logical server name, without the .database.windows.net suffix
     [Parameter(Mandatory = $true)]
@@ -12,11 +12,16 @@ param(
     [string]$DatabaseName = "ContosoERP",
 
     # Function App whose managed identity is granted read access
+    [Parameter(Mandatory = $true)]
     [ValidatePattern('^[A-Za-z0-9-]+$')]
-    [string]$FunctionAppName = "func-contoso-erp-api"
+    [string]$FunctionAppName
 )
 
 $token = az account get-access-token --resource https://database.windows.net/ --query accessToken -o tsv
+if ($LASTEXITCODE -ne 0 -or -not $token) {
+    Write-Host "Error: No access token for the database. Sign in with 'az login' first."
+    exit 1
+}
 
 $connectionString = "Server=tcp:${SqlServerName}.database.windows.net,1433;Database=${DatabaseName};Encrypt=True;TrustServerCertificate=False;"
 
@@ -28,18 +33,12 @@ try {
     $connection.Open()
     Write-Host "Connected to SQL Database"
 
-    # Create user for managed identity
+    # Create user for managed identity. It can exist without the role, so the role is granted every time
     $sql = @"
 IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = '${FunctionAppName}')
-BEGIN
     CREATE USER [${FunctionAppName}] FROM EXTERNAL PROVIDER;
-    ALTER ROLE db_datareader ADD MEMBER [${FunctionAppName}];
-    PRINT 'User created and granted db_datareader role';
-END
-ELSE
-BEGIN
-    PRINT 'User already exists';
-END
+
+ALTER ROLE db_datareader ADD MEMBER [${FunctionAppName}];
 "@
 
     $command = $connection.CreateCommand()
@@ -50,6 +49,7 @@ END
 }
 catch {
     Write-Host "Error: $($_.Exception.Message)"
+    exit 1
 }
 finally {
     $connection.Close()
