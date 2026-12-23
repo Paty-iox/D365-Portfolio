@@ -1,95 +1,65 @@
-# Upload Web Resources to Dataverse
-# Requires: PAC CLI authenticated
+#Requires -Version 7.0
+#Requires -Modules @{ ModuleName = "Az.Accounts"; ModuleVersion = "2.17.0" }
+
+<#
+.SYNOPSIS
+    Creates or updates the Apex Claims web resources in a development environment, then publishes them.
+.EXAMPLE
+    Connect-AzAccount
+    ./upload-webresources.ps1 -EnvironmentUrl https://yourorg.crm.dynamics.com
+#>
+param (
+    [Parameter(Mandatory)]
+    [string]$EnvironmentUrl
+)
 
 $ErrorActionPreference = "Stop"
 
-# Get access token using PAC CLI
-Write-Host "Getting access token..." -ForegroundColor Cyan
-$tokenOutput = pac auth token --resource "https://org22b59a4a.crm.dynamics.com"
-$token = ($tokenOutput | Select-String -Pattern "^[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+$").Matches.Value
+# Name is the web resource name that the forms use. Type: 1 = HTML, 3 = JScript.
+$webResources = @(
+    @{ File = "new_ClaimLocationMap.html"; Name = "new_new_ClaimLocationMap"; DisplayName = "Claim Location Map"; Type = 1 }
+    @{ File = "new_ClaimFormScripts.js"; Name = "new_ClaimFormScripts"; DisplayName = "Claim Form Scripts"; Type = 3 }
+    @{ File = "scripts/new_policy_form.js"; Name = "new_polic_form"; DisplayName = "Policy Form Script"; Type = 3 }
+)
 
-if (-not $token) {
-    # Try alternative parsing
-    $token = $tokenOutput[-1].Trim()
+$environment = $EnvironmentUrl.TrimEnd("/")
+$api = "$environment/api/data/v9.2"
+
+$secureToken = (Get-AzAccessToken -ResourceUrl $environment -AsSecureString).Token
+$request = @{
+    ContentType = "application/json"
+    Headers = @{
+        "Authorization" = "Bearer $(ConvertFrom-SecureString -SecureString $secureToken -AsPlainText)"
+        "OData-MaxVersion" = "4.0"
+        "OData-Version" = "4.0"
+        "Prefer" = "return=representation"
+    }
 }
 
-Write-Host "Token obtained." -ForegroundColor Green
+$ids = foreach ($webResource in $webResources) {
+    $file = Join-Path $PSScriptRoot $webResource.File
+    $body = @{ content = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($file)) }
 
-$baseUrl = "https://org22b59a4a.crm.dynamics.com/api/data/v9.2"
-$headers = @{
-    "Authorization" = "Bearer $token"
-    "Content-Type" = "application/json"
-    "OData-MaxVersion" = "4.0"
-    "OData-Version" = "4.0"
-}
+    $existing = Invoke-RestMethod @request -Uri "$api/webresourceset?`$select=webresourceid&`$filter=name eq '$($webResource.Name)'"
 
-# Read file contents and convert to base64
-$scriptPath = Split-Path -Parent $MyInvocation.MyCommand.Path
-
-$htmlPath = Join-Path $scriptPath "new_ClaimLocationMap.html"
-$jsPath = Join-Path $scriptPath "new_ClaimFormScripts.js"
-
-$htmlContent = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes((Get-Content $htmlPath -Raw)))
-$jsContent = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes((Get-Content $jsPath -Raw)))
-
-# Function to create or update web resource
-function Set-WebResource {
-    param (
-        [string]$Name,
-        [string]$DisplayName,
-        [string]$Content,
-        [int]$WebResourceType  # 1=HTML, 3=JScript
-    )
-
-    # Check if web resource already exists
-    $existingUrl = "$baseUrl/webresourceset?`$filter=name eq '$Name'&`$select=webresourceid"
-
-    try {
-        $existing = Invoke-RestMethod -Uri $existingUrl -Headers $headers -Method Get
-
-        if ($existing.value.Count -gt 0) {
-            # Update existing
-            $webResourceId = $existing.value[0].webresourceid
-            Write-Host "Updating existing web resource: $Name" -ForegroundColor Yellow
-
-            $updateBody = @{
-                content = $Content
-                displayname = $DisplayName
-            } | ConvertTo-Json
-
-            $updateUrl = "$baseUrl/webresourceset($webResourceId)"
-            Invoke-RestMethod -Uri $updateUrl -Headers $headers -Method Patch -Body $updateBody
-
-            Write-Host "Updated: $Name" -ForegroundColor Green
-            return $webResourceId
-        }
-    } catch {
-        # Doesn't exist, create new
+    if ($existing.value.Count -gt 0) {
+        $id = $existing.value[0].webresourceid
+        Invoke-RestMethod @request -Method Patch -Uri "$api/webresourceset($id)" -Body ($body | ConvertTo-Json) | Out-Null
+        Write-Host "Updated $($webResource.Name)"
+    }
+    else {
+        $body.name = $webResource.Name
+        $body.displayname = $webResource.DisplayName
+        $body.webresourcetype = $webResource.Type
+        $id = (Invoke-RestMethod @request -Method Post -Uri "$api/webresourceset" -Body ($body | ConvertTo-Json)).webresourceid
+        Write-Host "Created $($webResource.Name)"
     }
 
-    # Create new web resource
-    Write-Host "Creating web resource: $Name" -ForegroundColor Cyan
-
-    $body = @{
-        name = $Name
-        displayname = $DisplayName
-        content = $Content
-        webresourcetype = $WebResourceType
-    } | ConvertTo-Json
-
-    $response = Invoke-RestMethod -Uri "$baseUrl/webresourceset" -Headers $headers -Method Post -Body $body
-
-    # Get the created ID from the response header
-    Write-Host "Created: $Name" -ForegroundColor Green
+    $id
 }
 
-# Upload HTML web resource (type 1 = HTML)
-Write-Host "`nUploading HTML web resource..." -ForegroundColor Cyan
-Set-WebResource -Name "new_ClaimLocationMap" -DisplayName "Claim Location Map" -Content $htmlContent -WebResourceType 1
+$published = ($ids | ForEach-Object { "<webresource>{$_}</webresource>" }) -join ""
+$parameterXml = "<importexportxml><webresources>$published</webresources></importexportxml>"
+Invoke-RestMethod @request -Method Post -Uri "$api/PublishXml" -Body (@{ ParameterXml = $parameterXml } | ConvertTo-Json) | Out-Null
 
-# Upload JavaScript web resource (type 3 = JScript)
-Write-Host "`nUploading JavaScript web resource..." -ForegroundColor Cyan
-Set-WebResource -Name "new_ClaimFormScripts" -DisplayName "Claim Form Scripts" -Content $jsContent -WebResourceType 3
-
-Write-Host "`nAll web resources uploaded successfully!" -ForegroundColor Green
-Write-Host "Now add them to your solution and configure the form." -ForegroundColor Cyan
+Write-Host "Published $($ids.Count) web resources to $environment"

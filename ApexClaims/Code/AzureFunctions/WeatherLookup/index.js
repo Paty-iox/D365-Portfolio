@@ -1,6 +1,5 @@
 const https = require('https');
 
-// TODO: handle timezone offset for accurate local date matching
 const OPEN_METEO_HOST = 'archive-api.open-meteo.com';
 const API_TIMEOUT_MS = 10000;
 
@@ -21,9 +20,11 @@ function celsiusToFahrenheit(c) { return Math.round(c * 9 / 5 + 32); }
 function kmhToMph(kmh) { return Math.round(kmh * 0.621371); }
 function mmToInches(mm) { return (mm * 0.0393701).toFixed(2); }
 function getWeatherDescription(code) { return WEATHER_CODES[code] || 'Unknown'; }
+function firstValue(values) { return values?.[0] ?? null; }
 
 function parseDate(dateInput) {
     if (!dateInput) return { valid: false, error: 'Date is required' };
+    if (typeof dateInput !== 'string') return { valid: false, error: 'Date must be in YYYY-MM-DD format' };
 
     let dateStr = dateInput.includes('T') ? dateInput.split('T')[0] : dateInput;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return { valid: false, error: 'Date must be in YYYY-MM-DD format' };
@@ -32,7 +33,7 @@ function parseDate(dateInput) {
     if (isNaN(date.getTime())) return { valid: false, error: 'Invalid date' };
 
     const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    today.setUTCHours(0, 0, 0, 0);
     if (new Date(dateStr + 'T00:00:00Z') > today) {
         return { valid: false, error: 'Date cannot be in the future. Historical weather API only supports past dates.' };
     }
@@ -53,7 +54,6 @@ function validateCoordinates(latitude, longitude) {
     return { valid: true, latitude: lat, longitude: lon };
 }
 
-// Open-Meteo sometimes omits precip for sparse stations; we return 'not available' rather than failing
 function callOpenMeteoApi(latitude, longitude, date) {
     return new Promise((resolve, reject) => {
         const params = new URLSearchParams({
@@ -75,17 +75,18 @@ function callOpenMeteoApi(latitude, longitude, date) {
 
         const req = https.request(options, (res) => {
             let data = '';
+            res.on('error', (e) => reject(new Error(`API response broke off: ${e.message}`)));
             res.on('data', (chunk) => { data += chunk; });
             res.on('end', () => {
-                try {
-                    const json = JSON.parse(data);
-                    if (res.statusCode !== 200) {
-                        reject(new Error(json.reason || `API returned status ${res.statusCode}`));
-                        return;
-                    }
-                    resolve(json);
-                } catch (e) {
+                let json = null;
+                try { json = JSON.parse(data); } catch (e) { /* reported below */ }
+
+                if (res.statusCode !== 200) {
+                    reject(new Error((json && json.reason) || `API returned status ${res.statusCode}`));
+                } else if (!json) {
                     reject(new Error('Failed to parse API response'));
+                } else {
+                    resolve(json);
                 }
             });
         });
@@ -96,38 +97,44 @@ function callOpenMeteoApi(latitude, longitude, date) {
     });
 }
 
+// A day without temperatures counts as no data. Rain and wind can be missing on their own, and are never reported as 0.
 function buildConditionsSummary(weatherData) {
     const daily = weatherData.daily;
     if (!daily || !daily.time || daily.time.length === 0) return null;
 
-    const weatherCode = daily.weathercode ? daily.weathercode[0] : null;
-    const tempMaxC = daily.temperature_2m_max ? daily.temperature_2m_max[0] : null;
-    const tempMinC = daily.temperature_2m_min ? daily.temperature_2m_min[0] : null;
-    const precipMm = daily.precipitation_sum ? daily.precipitation_sum[0] : 0;
-    const windKmh = daily.windspeed_10m_max ? daily.windspeed_10m_max[0] : 0;
+    const weatherCode = firstValue(daily.weathercode);
+    const tempMaxC = firstValue(daily.temperature_2m_max);
+    const tempMinC = firstValue(daily.temperature_2m_min);
+    const precipMm = firstValue(daily.precipitation_sum);
+    const windKmh = firstValue(daily.windspeed_10m_max);
 
     if (tempMaxC === null || tempMinC === null) return null;
 
     const weatherDescription = getWeatherDescription(weatherCode);
     const tempMaxF = celsiusToFahrenheit(tempMaxC);
     const tempMinF = celsiusToFahrenheit(tempMinC);
-    const windMph = kmhToMph(windKmh || 0);
-    const precipIn = mmToInches(precipMm || 0);
+    const windMph = windKmh === null ? null : kmhToMph(windKmh);
+    const precipIn = precipMm === null ? null : mmToInches(precipMm);
 
     const details = {
         weatherCode, weatherDescription,
         temperatureMaxC: Math.round(tempMaxC), temperatureMinC: Math.round(tempMinC),
         temperatureMaxF: tempMaxF, temperatureMinF: tempMinF,
-        precipitationMm: Math.round((precipMm || 0) * 10) / 10,
-        precipitationIn: parseFloat(precipIn),
-        windSpeedKmh: Math.round(windKmh || 0), windSpeedMph: windMph
+        precipitationMm: precipMm === null ? null : Math.round(precipMm * 10) / 10,
+        precipitationIn: precipIn === null ? null : parseFloat(precipIn),
+        windSpeedKmh: windKmh === null ? null : Math.round(windKmh),
+        windSpeedMph: windMph
     };
 
-    const summary = `${weatherDescription}, High: ${tempMaxF} degF (${Math.round(tempMaxC)} degC), Low: ${tempMinF} degF (${Math.round(tempMinC)} degC), Wind: ${windMph} mph, Precip: ${precipIn} in`;
+    const wind = windMph === null ? 'not available' : `${windMph} mph`;
+    const precip = precipIn === null ? 'not available' : `${precipIn} in`;
+    const summary = `${weatherDescription}, High: ${tempMaxF} degF (${Math.round(tempMaxC)} degC), Low: ${tempMinF} degF (${Math.round(tempMinC)} degC), Wind: ${wind}, Precip: ${precip}`;
 
     return { conditions: summary, details };
 }
 
+// success: false with status 200 means there is no weather for that place and date.
+// Every failure is an HTTP error, so callers can tell it apart and try again.
 module.exports = async function (context, req) {
     context.log('WeatherLookup request');
 
@@ -142,6 +149,8 @@ module.exports = async function (context, req) {
         context.res = { status: 204, headers, body: '' };
         return;
     }
+
+    const noData = { status: 200, headers, body: JSON.stringify({ success: false, conditions: null, error: 'Weather data not available for the specified date' }) };
 
     try {
         const body = req.body || {};
@@ -164,13 +173,11 @@ module.exports = async function (context, req) {
             return;
         }
 
-        context.log(`Fetching weather: ${coordValidation.latitude}, ${coordValidation.longitude}, ${dateValidation.date}`);
-
         const weatherData = await callOpenMeteoApi(coordValidation.latitude, coordValidation.longitude, dateValidation.date);
         const result = buildConditionsSummary(weatherData);
 
         if (!result) {
-            context.res = { status: 200, headers, body: JSON.stringify({ success: false, conditions: null, error: 'Weather data not available for the specified date' }) };
+            context.res = noData;
             return;
         }
 
@@ -178,6 +185,11 @@ module.exports = async function (context, req) {
 
     } catch (error) {
         context.log.error(`WeatherLookup error: ${error.message}`);
-        context.res = { status: 200, headers, body: JSON.stringify({ success: false, conditions: null, error: error.message || 'An unexpected error occurred' }) };
+
+        // The archive gives this reason for a date it does not cover. Everything else is a failure.
+        const isOutsideArchive = /out of allowed range/i.test(error.message);
+        context.res = isOutsideArchive
+            ? noData
+            : { status: 500, headers, body: JSON.stringify({ success: false, conditions: null, error: 'Weather service unavailable' }) };
     }
 };

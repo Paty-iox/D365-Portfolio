@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Contoso.VendorRisk.Plugins.Models;
 using Contoso.VendorRisk.Plugins.Services;
 using Microsoft.Xrm.Sdk;
+using Microsoft.Xrm.Sdk.PluginTelemetry;
 using Newtonsoft.Json;
 
 namespace Contoso.VendorRisk.Plugins.Plugins
@@ -12,6 +14,7 @@ namespace Contoso.VendorRisk.Plugins.Plugins
         public void Execute(IServiceProvider serviceProvider)
         {
             var tracingService = (ITracingService)serviceProvider.GetService(typeof(ITracingService));
+            var logger = (ILogger)serviceProvider.GetService(typeof(ILogger));
             var context = (IPluginExecutionContext)serviceProvider.GetService(typeof(IPluginExecutionContext));
             var serviceFactory = (IOrganizationServiceFactory)serviceProvider.GetService(typeof(IOrganizationServiceFactory));
             var service = serviceFactory.CreateOrganizationService(context.UserId);
@@ -24,7 +27,7 @@ namespace Contoso.VendorRisk.Plugins.Plugins
                 {
                     VendorIds = ParseVendorIds(context, tracingService),
                     CheckTypes = ParseCheckTypes(context, tracingService),
-                    FailFast = GetFailFast(context)
+                    FailFast = OptionalInput.GetBoolean(context, "FailFast")
                 };
 
                 tracingService.Trace("Input - VendorCount: {0}, CheckTypes: {1}, FailFast: {2}",
@@ -32,7 +35,7 @@ namespace Contoso.VendorRisk.Plugins.Plugins
                     input.CheckTypes.Count > 0 ? string.Join(", ", input.CheckTypes) : "All",
                     input.FailFast);
 
-                var bulkService = new BulkComplianceService(service, tracingService);
+                var bulkService = new BulkComplianceService(service, tracingService, logger);
                 var result = bulkService.ExecuteBulkCheck(input);
 
                 // Core result counts
@@ -55,14 +58,18 @@ namespace Contoso.VendorRisk.Plugins.Plugins
                 tracingService.Trace("BulkComplianceCheckPlugin completed - Requested: {0}, Processed: {1}, FailFast: {2}, ConfigSource: {3}",
                     result.RequestedCount, result.ProcessedCount, result.FailFastTriggered, result.ConfigSource);
             }
-            catch (InvalidPluginExecutionException)
+            catch (InvalidPluginExecutionException ex)
             {
+                // Without an inner exception it is a refused input, not a failure
+                if (ex.InnerException != null)
+                    logger?.LogError(ex.InnerException, "BulkComplianceCheck stopped: {0}", ex.Message);
                 throw;
             }
             catch (Exception ex)
             {
-                tracingService.Trace("Error: {0}\n{1}", ex.Message, ex.StackTrace);
-                throw new InvalidPluginExecutionException($"Error executing bulk compliance check: {ex.Message}", ex);
+                tracingService.Trace("Error: {0}", ex.ToString());
+                logger?.LogError(ex, "BulkComplianceCheck failed");
+                throw new InvalidPluginExecutionException("The compliance check could not be completed. Try again, and contact your administrator if the problem continues.", ex);
             }
         }
 
@@ -77,7 +84,7 @@ namespace Contoso.VendorRisk.Plugins.Plugins
 
             var vendorIdsJson = value as string;
             if (vendorIdsJson == null)
-                throw new InvalidPluginExecutionException($"VendorIds must be a JSON string. Received type: {value.GetType().Name}");
+                throw new InvalidPluginExecutionException("VendorIds must be a JSON array of vendor GUIDs, sent as text.");
 
             try
             {
@@ -88,7 +95,7 @@ namespace Contoso.VendorRisk.Plugins.Plugins
                 var guids = new List<Guid>();
                 foreach (var guidString in guidStrings)
                 {
-                    if (Guid.TryParse(guidString, out var guid))
+                    if (Guid.TryParse(guidString, out var guid) && guid != Guid.Empty)
                     {
                         guids.Add(guid);
                     }
@@ -99,11 +106,14 @@ namespace Contoso.VendorRisk.Plugins.Plugins
                 }
 
                 tracingService.Trace("Parsed {0} vendor GUIDs", guids.Count);
-                return guids;
+
+                // A vendor that is listed twice is checked and counted once
+                return guids.Distinct().ToList();
             }
             catch (JsonException ex)
             {
-                throw new InvalidPluginExecutionException($"VendorIds is not valid JSON: {ex.Message}");
+                tracingService.Trace("VendorIds is not readable: {0}", ex.ToString());
+                throw new InvalidPluginExecutionException("VendorIds must be a JSON array of vendor GUIDs.");
             }
         }
 
@@ -112,11 +122,7 @@ namespace Contoso.VendorRisk.Plugins.Plugins
             if (!context.InputParameters.Contains("CheckTypes"))
                 return new List<string>();
 
-            var value = context.InputParameters["CheckTypes"];
-            if (value == null)
-                return new List<string>();
-
-            var checkTypesJson = value as string;
+            var checkTypesJson = context.InputParameters["CheckTypes"]?.ToString();
             if (string.IsNullOrWhiteSpace(checkTypesJson))
                 return new List<string>();
 
@@ -126,68 +132,20 @@ namespace Contoso.VendorRisk.Plugins.Plugins
                 if (checkTypes == null)
                     return new List<string>();
 
-                // Validate check types
-                var validTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                var unknown = checkTypes.Where(name => CheckType.Find(name) == null).ToList();
+                if (unknown.Count > 0)
                 {
-                    CheckType.DocumentExpiry,
-                    CheckType.SAMStatus,
-                    CheckType.Debarment,
-                    CheckType.OSHAViolations,
-                    CheckType.ERPStatus
-                };
-
-                var invalidTypes = new List<string>();
-                foreach (var ct in checkTypes)
-                {
-                    if (!validTypes.Contains(ct))
-                        invalidTypes.Add(ct);
+                    throw new InvalidPluginExecutionException(
+                        $"CheckTypes contains unknown values: {string.Join(", ", unknown)}. Use {string.Join(", ", CheckType.All)}.");
                 }
 
-                if (invalidTypes.Count > 0)
-                {
-                    tracingService.Trace("Warning: Invalid check types will be ignored: {0}", string.Join(", ", invalidTypes));
-                }
-
-                // Return normalized check types (matching case from constants)
-                var normalizedTypes = new List<string>();
-                foreach (var ct in checkTypes)
-                {
-                    foreach (var valid in CheckType.All)
-                    {
-                        if (string.Equals(ct, valid, StringComparison.OrdinalIgnoreCase))
-                        {
-                            normalizedTypes.Add(valid);
-                            break;
-                        }
-                    }
-                }
-
-                tracingService.Trace("Parsed check types: {0}", string.Join(", ", normalizedTypes));
-                return normalizedTypes;
+                return checkTypes.Select(CheckType.Find).Distinct().ToList();
             }
             catch (JsonException ex)
             {
-                tracingService.Trace("Warning: CheckTypes is not valid JSON ({0}) - using all checks", ex.Message);
-                return new List<string>();
+                tracingService.Trace("CheckTypes is not readable: {0}", ex.ToString());
+                throw new InvalidPluginExecutionException($"CheckTypes must be a JSON array of names from this list: {string.Join(", ", CheckType.All)}.");
             }
-        }
-
-        private bool GetFailFast(IPluginExecutionContext context)
-        {
-            if (!context.InputParameters.Contains("FailFast"))
-                return false;
-
-            var value = context.InputParameters["FailFast"];
-            if (value == null)
-                return false;
-
-            if (value is bool boolValue)
-                return boolValue;
-
-            if (value is string stringValue)
-                return string.Equals(stringValue, "true", StringComparison.OrdinalIgnoreCase);
-
-            return false;
         }
     }
 }

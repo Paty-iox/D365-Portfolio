@@ -14,8 +14,8 @@ Azure Functions as the integration layer.
 
 - Plugin sandbox timeout (2 min) hit twice during testing
 - Logic Apps too heavy for simple request/response
-- Functions: fast cold start, easy local dev, retry logic
+- Functions: fast cold start, easy local dev
 
 ## Consequence
 
-Key Vault not wired in demo; app settings hold keys.
+Key Vault not wired in demo; app settings hold the API keys, Dataverse environment variables hold the function keys.

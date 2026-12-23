@@ -1,6 +1,5 @@
 const https = require('https');
 
-// TODO: add caching to reduce Azure Maps API calls
 const API_TIMEOUT_MS = 10000;
 
 function getConfidence(score) {
@@ -24,6 +23,7 @@ function callAzureMaps(address, apiKey) {
 
         const req = https.request(options, function(res) {
             let data = '';
+            res.on('error', reject);
             res.on('data', function(chunk) { data += chunk; });
             res.on('end', function() {
                 if (res.statusCode >= 200 && res.statusCode < 300) {

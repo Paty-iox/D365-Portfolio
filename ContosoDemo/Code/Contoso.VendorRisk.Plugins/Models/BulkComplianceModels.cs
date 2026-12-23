@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Contoso.VendorRisk.Plugins.Models
 {
@@ -94,10 +95,20 @@ namespace Contoso.VendorRisk.Plugins.Models
             OSHAViolations,
             ERPStatus
         };
+
+        /// <summary>Returns the check with this name, ignoring case and outer spaces, or null when there is none.</summary>
+        public static string Find(string name)
+        {
+            return All.FirstOrDefault(check => string.Equals(check, name?.Trim(), StringComparison.OrdinalIgnoreCase));
+        }
     }
 
-    public class BulkComplianceConfig
+    public class BulkComplianceConfig : IApiConfig
     {
+        // The virtual tables are read with one query each, which returns at most 1000 rows
+        private const int MostVendorsPerCall = 100;
+        private const int MaxWarningDays = 3650;
+
         public int MaxVendorsPerCall { get; set; }
         public int DocumentExpiryWarningDays { get; set; }
         public int MaxOSHAViolations { get; set; }
@@ -107,35 +118,45 @@ namespace Contoso.VendorRisk.Plugins.Models
 
         public BulkComplianceConfig()
         {
-            AllowedSAMStatuses = new List<string>();
-            EnabledCheckTypes = new List<string>();
-        }
-
-        public static BulkComplianceConfig GetDefaults()
-        {
-            return new BulkComplianceConfig
-            {
-                MaxVendorsPerCall = 100,
-                DocumentExpiryWarningDays = 30,
-                MaxOSHAViolations = 3,
-                OSHAWarningThreshold = 1,
-                AllowedSAMStatuses = new List<string> { "Active" },
-                EnabledCheckTypes = new List<string>(CheckType.All)
-            };
+            // A setting the JSON leaves out keeps these values, so an explicit 0 can be told apart
+            MaxVendorsPerCall = MostVendorsPerCall;
+            DocumentExpiryWarningDays = 30;
+            MaxOSHAViolations = 3;
+            OSHAWarningThreshold = 1;
         }
 
         public void MergeWithDefaults()
         {
-            var defaults = GetDefaults();
-
-            if (MaxVendorsPerCall <= 0) MaxVendorsPerCall = defaults.MaxVendorsPerCall;
-            if (DocumentExpiryWarningDays <= 0) DocumentExpiryWarningDays = defaults.DocumentExpiryWarningDays;
-            if (MaxOSHAViolations <= 0) MaxOSHAViolations = defaults.MaxOSHAViolations;
-            if (OSHAWarningThreshold < 0) OSHAWarningThreshold = defaults.OSHAWarningThreshold;
             if (AllowedSAMStatuses == null || AllowedSAMStatuses.Count == 0)
-                AllowedSAMStatuses = defaults.AllowedSAMStatuses;
+                AllowedSAMStatuses = new List<string> { "Active" };
+
+            AllowedSAMStatuses = AllowedSAMStatuses.Select(status => status?.Trim()).ToList();
+
             if (EnabledCheckTypes == null || EnabledCheckTypes.Count == 0)
-                EnabledCheckTypes = defaults.EnabledCheckTypes;
+                EnabledCheckTypes = new List<string>(CheckType.All);
+
+            // FindProblem reports a name that isn't a check
+            EnabledCheckTypes = EnabledCheckTypes.Select(name => CheckType.Find(name) ?? name).Distinct().ToList();
+        }
+
+        public string FindProblem()
+        {
+            if (MaxVendorsPerCall < 1 || MaxVendorsPerCall > MostVendorsPerCall)
+                return $"MaxVendorsPerCall must be between 1 and {MostVendorsPerCall}.";
+
+            if (DocumentExpiryWarningDays < 0 || DocumentExpiryWarningDays > MaxWarningDays)
+                return $"DocumentExpiryWarningDays must be between 0 and {MaxWarningDays}.";
+
+            if (MaxOSHAViolations < 0 || OSHAWarningThreshold < 0)
+                return "MaxOSHAViolations and OSHAWarningThreshold cannot be negative.";
+
+            if (AllowedSAMStatuses.Any(string.IsNullOrEmpty))
+                return "AllowedSAMStatuses cannot contain an empty value.";
+
+            if (EnabledCheckTypes.Any(name => !CheckType.All.Contains(name)))
+                return $"EnabledCheckTypes can only contain {string.Join(", ", CheckType.All)}.";
+
+            return null;
         }
     }
 }

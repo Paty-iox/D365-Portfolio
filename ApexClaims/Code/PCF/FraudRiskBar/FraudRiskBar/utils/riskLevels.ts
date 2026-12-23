@@ -1,6 +1,7 @@
 export interface RiskLevel {
     label: string;
     primaryColor: string;
+    textColor: string;
     backgroundColor: string;
     minScore: number;
     maxScore: number;
@@ -10,6 +11,7 @@ export const RISK_LEVELS: RiskLevel[] = [
     {
         label: "Low Risk",
         primaryColor: "#22C55E",
+        textColor: "#166534",
         backgroundColor: "#DCFCE7",
         minScore: 0,
         maxScore: 25
@@ -17,6 +19,7 @@ export const RISK_LEVELS: RiskLevel[] = [
     {
         label: "Medium Risk",
         primaryColor: "#EAB308",
+        textColor: "#854D0E",
         backgroundColor: "#FEF9C3",
         minScore: 26,
         maxScore: 50
@@ -24,6 +27,7 @@ export const RISK_LEVELS: RiskLevel[] = [
     {
         label: "High Risk",
         primaryColor: "#F97316",
+        textColor: "#9A3412",
         backgroundColor: "#FFEDD5",
         minScore: 51,
         maxScore: 75
@@ -31,6 +35,7 @@ export const RISK_LEVELS: RiskLevel[] = [
     {
         label: "Critical Risk",
         primaryColor: "#EF4444",
+        textColor: "#991B1B",
         backgroundColor: "#FEE2E2",
         minScore: 76,
         maxScore: 100
