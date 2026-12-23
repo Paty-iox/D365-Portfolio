@@ -233,6 +233,49 @@ describe('ProcessFeedback Azure Function', () => {
         });
     });
 
+    describe('rating', () => {
+        const CATEGORIES = { Positive: 100000000, Neutral: 100000001, Negative: 100000002 };
+        const PRIORITIES = { Low: 100000000, Medium: 100000001, High: 100000002, Critical: 100000003 };
+
+        const sentiment = (name, positive, negative) => {
+            const neutral = Number((1 - positive - negative).toFixed(2));
+            return json({ documents: [{ sentiment: name, confidenceScores: { positive, neutral, negative } }] });
+        };
+
+        test.each([
+            ['positive', 0.81, 0.1, 'Positive', 0.81, 'Low'],
+            ['positive', 0.8, 0.1, 'Positive', 0.8, 'Medium'],
+            ['neutral', 0.1, 0.1, 'Neutral', 0.8, 'Medium'],
+            ['negative', 0.1, 0.7, 'Negative', 0.7, 'High'],
+            ['negative', 0.1, 0.71, 'Negative', 0.71, 'Critical'],
+            ['mixed', 0.47, 0.52, 'Negative', 0.52, 'High'],
+            ['mixed', 0.52, 0.47, 'Positive', 0.52, 'Medium'],
+            ['mixed', 0.5, 0.5, 'Negative', 0.5, 'High'],
+            ['mixed', 0.1, 0.85, 'Negative', 0.85, 'High'],
+            ['mixed', 0.85, 0.1, 'Positive', 0.85, 'Medium']
+        ])('of %s feedback with the scores %d positive and %d negative is %s, %d, %s', async (name, positive, negative, category, score, priority) => {
+            const requests = fakeServices({ sentiment: sentiment(name, positive, negative) });
+
+            await run();
+
+            expect(sentMessages(requests)).toEqual([expect.objectContaining({
+                sentimentCategory: category, sentimentCategoryValue: CATEGORIES[category], sentimentScore: score,
+                priority, priorityValue: PRIORITIES[priority]
+            })]);
+            // The subscription for the alert reads the label.
+            expect(JSON.parse(requests.at(-1).options.headers.BrokerProperties).Label).toBe(category);
+            expect(requests.find(({ service }) => service === 'reply').body).toContain(`Sentiment: ${category}`);
+        });
+
+        test.each([['mixed', true], ['negative', false]])('of %s feedback has mixed: %s in the processing log', async (name, mixed) => {
+            const requests = fakeServices({ sentiment: sentiment(name, 0.1, 0.7) });
+
+            await run();
+
+            expect(stage(sentMessages(requests)[0], 'Sentiment Analysis').result).toEqual({ sentiment: 'Negative', mixed, confidence: 0.7, priority: 'High' });
+        });
+    });
+
     // Dataverse refuses the whole update when one text is longer than its column.
     describe('results for columns with 2000 characters', () => {
         const parcels = (count) => Array.from({ length: count }, (_, i) => ({ text: `parcel ${i + 1}`, category: 'Product', confidenceScore: 0.8 }));

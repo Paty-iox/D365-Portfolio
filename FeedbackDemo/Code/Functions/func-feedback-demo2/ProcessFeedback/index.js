@@ -73,18 +73,23 @@ module.exports = async function (context, mySbMsg) {
             'neutral': { label: 'Neutral', value: 100000001 },
             'negative': { label: 'Negative', value: 100000002 }
         };
-        const sentimentInfo = categoryMap[sentimentResult.sentiment] || categoryMap['neutral'];
-        const confidenceScore = sentimentResult.confidenceScores[sentimentResult.sentiment] || 0.5;
+        // Mixed feedback has good and bad sentences, but no score of its own. The larger one of positive and negative decides.
+        const { positive, negative } = sentimentResult.confidenceScores;
+        const isMixed = sentimentResult.sentiment === 'mixed';
+        const largerSide = positive > negative ? 'positive' : 'negative';
+        const sentiment = isMixed ? largerSide : sentimentResult.sentiment;
+        const sentimentInfo = categoryMap[sentiment] || categoryMap['neutral'];
+        const confidenceScore = sentimentResult.confidenceScores[sentiment] || 0.5;
 
         let priority = 'Medium';
         let priorityValue = 100000001;
-        if (sentimentResult.sentiment === 'negative' && confidenceScore > 0.7) {
+        if (sentiment === 'negative' && confidenceScore > 0.7 && !isMixed) {
             priority = 'Critical';
             priorityValue = 100000003;
-        } else if (sentimentResult.sentiment === 'negative') {
+        } else if (sentiment === 'negative') {
             priority = 'High';
             priorityValue = 100000002;
-        } else if (sentimentResult.sentiment === 'positive' && confidenceScore > 0.8) {
+        } else if (sentiment === 'positive' && confidenceScore > 0.8 && !isMixed) {
             priority = 'Low';
             priorityValue = 100000000;
         }
@@ -95,7 +100,7 @@ module.exports = async function (context, mySbMsg) {
         enrichedFeedback.priority = priority;
         enrichedFeedback.priorityValue = priorityValue;
         enrichedFeedback.aiConfidence = sentimentResult.confidenceScores;
-        processingLog.stages.push({ stage: 3, name: 'Sentiment Analysis', status: 'Success', result: { sentiment: sentimentInfo.label, confidence: confidenceScore, priority: priority }, timestamp: new Date().toISOString() });
+        processingLog.stages.push({ stage: 3, name: 'Sentiment Analysis', status: 'Success', result: { sentiment: sentimentInfo.label, mixed: isMixed, confidence: confidenceScore, priority: priority }, timestamp: new Date().toISOString() });
 
         // The reply can be written without key phrases and entities, so the run goes on when one of them fails.
         try {
