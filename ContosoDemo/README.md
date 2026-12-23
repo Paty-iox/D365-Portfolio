@@ -35,7 +35,7 @@ Risk scoring uses configurable weights/thresholds from contoso_apiconfig. Virtua
 - The Copilot flow (Copilot-RunBulkComplianceCheck) has no failure branch either. When the bulk check stops, the agent gets no answer. The message is in the run history of the flow.
 - The assembly uses Newtonsoft.Json 13 without including it, and relies on the copy that Dataverse loads. A plug-in package would include it, but needs a new registration.
 
-## Azure Functions (.NET 8 Isolated)
+## Azure Functions (.NET 10 Isolated)
 
 | Function | Trigger |
 |----------|---------|
@@ -44,6 +44,10 @@ Risk scoring uses configurable weights/thresholds from contoso_apiconfig. Virtua
 | GetComplianceRecords | HTTP (OData) |
 | GetComplianceById | HTTP (OData) |
 | GetMetadata | HTTP (OData $metadata) |
+
+**Filters:** `$filter` works on every column of both tables, with `and`, `or`, `not`, brackets, `eq`, `ne`, `gt`, `ge`, `lt`, `le`, `in`, `contains`, `startswith` and `endswith`. Ids only work with `eq`, `ne` and `in`. As in Dataverse, capitals in the text make no difference. A filter that cannot be read, or that asks for more than this, is answered with 400 and the reason. An id in a form that this API never gives out finds no row.
+
+**Number of rows:** 100 when the request has no `$top`, and never more than 1000. `$skip` and `$count` work as well, `$select` and `$orderby` are ignored.
 
 ## Dataverse Tables
 
@@ -69,7 +73,7 @@ Risk scoring uses configurable weights/thresholds from contoso_apiconfig. Virtua
 Run these in this folder:
 
 ```bash
-# Azure Functions
+# Azure Functions: needs the .NET 10 SDK and Azure Functions Core Tools 4.1.2 or later, which also set the function app to .NET 10
 (cd Code/ContosoErpODataApi && func azure functionapp publish <function-app-name>)
 
 # Dataverse Plugins: update the registered assembly (its id is shown in the Plug-in Registration Tool)
