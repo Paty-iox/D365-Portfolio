@@ -1,11 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.ServiceModel;
 using System.Text;
 using Microsoft.Xrm.Sdk;
+using Microsoft.Xrm.Sdk.Messages;
 using Microsoft.Xrm.Sdk.PluginTelemetry;
 using Microsoft.Xrm.Sdk.Query;
 using Moq;
+using Xunit;
 
 namespace ApexClaims.Plugins.Tests
 {
@@ -25,12 +28,15 @@ namespace ApexClaims.Plugins.Tests
                 .Setup(s => s.RetrieveMultiple(It.IsAny<QueryBase>()))
                 .Returns((QueryBase query) => FindVariable((QueryExpression)query));
             Service
-                .Setup(s => s.Update(It.IsAny<Entity>()))
-                .Callback((Entity entity) => Updates.Add(entity));
+                .Setup(s => s.Execute(It.IsAny<UpdateRequest>()))
+                .Returns((OrganizationRequest request) => Write((UpdateRequest)request));
         }
 
-        /// <summary>The claim as it is stored when the job runs.</summary>
+        /// <summary>The claim as it is stored when the job runs. The plug-in's updates change it.</summary>
         public Entity Stored { get; }
+
+        /// <summary>Runs right before each update, like a save by somebody else between the plug-in's check and its write.</summary>
+        public Action BeforeWrite { get; set; }
 
         /// <summary>The claim before the save, which an Update step gets as its pre-image. Null for a step without one.</summary>
         public Entity Before { get; set; }
@@ -97,9 +103,35 @@ namespace ApexClaims.Plugins.Tests
             Logger.Verify(l => l.LogError(It.IsNotNull<Exception>(), It.IsAny<string>(), It.IsAny<object[]>()), Times.Once);
         }
 
+        /// <summary>The code is the one Dataverse uses, so the plug-in can tell a claim that was saved in between from other errors.</summary>
+        public static FaultException<OrganizationServiceFault> Fault(int errorCode)
+        {
+            return new FaultException<OrganizationServiceFault>(new OrganizationServiceFault { ErrorCode = errorCode }, "SQL detail");
+        }
+
+        private UpdateResponse Write(UpdateRequest request)
+        {
+            BeforeWrite?.Invoke();
+
+            Assert.Equal(ConcurrencyBehavior.IfRowVersionMatches, request.ConcurrencyBehavior);
+            if (request.Target.RowVersion != GetRowVersion())
+                throw Fault(-2147088254);
+
+            foreach (KeyValuePair<string, object> attribute in request.Target.Attributes)
+                Stored[attribute.Key] = attribute.Value;
+            Updates.Add(request.Target);
+            return new UpdateResponse();
+        }
+
+        /// <summary>Every change of the claim gives it another version, as in Dataverse.</summary>
+        private string GetRowVersion()
+        {
+            return string.Join("|", Stored.Attributes.OrderBy(a => a.Key).Select(a => $"{a.Key}={a.Value}"));
+        }
+
         private Entity Copy(IEnumerable<string> columns)
         {
-            var copy = new Entity(Stored.LogicalName, Stored.Id);
+            var copy = new Entity(Stored.LogicalName, Stored.Id) { RowVersion = GetRowVersion() };
             foreach (string column in columns.Where(Stored.Contains))
                 copy[column] = Stored[column];
             return copy;

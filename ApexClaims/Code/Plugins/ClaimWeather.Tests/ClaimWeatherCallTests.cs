@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using System.Threading;
 using Microsoft.Xrm.Sdk;
+using Microsoft.Xrm.Sdk.Messages;
 using Microsoft.Xrm.Sdk.Query;
 using Moq;
 using Xunit;
@@ -15,6 +16,9 @@ namespace ApexClaims.Plugins.Tests
         private const string IncidentDate = "new_incidentdate";
         private const string Weather = "new_weatherconditions";
         private const string Rain = "Heavy Rain, High: 70 degF (21 degC)";
+        private const string RainFound = "{\"success\":true,\"conditions\":\"" + Rain + "\"}";
+        private const string NoneFound = "{\"success\":false}";
+        private const string Hail = "Hail, seen by the customer";
 
         private readonly ClaimHarness _claim = new ClaimHarness();
 
@@ -112,28 +116,45 @@ namespace ApexClaims.Plugins.Tests
             AssertWeatherCleared();
         }
 
-        [Theory]
-        [InlineData(200)]
-        [InlineData(401)]
-        [InlineData(503)]
-        public void NewClaim_KeepsItsWeatherWhenNoneIsFound(int status)
+        [Fact]
+        public void NewClaimWithoutWeather_GetsThatOfItsDay()
         {
-            using (var function = LocalFunction.Answering(status, "{\"success\":false}"))
+            _claim.Stored.Attributes.Remove(Weather);
+
+            using (var function = LocalFunction.Answering(200, RainFound))
             {
                 _claim.CurrentValues["new_weatherapiurl"] = function.Url;
-                Record.Exception(() => _claim.Run(new ClaimWeather(), "Create", Latitude, Longitude, IncidentDate));
+                _claim.Run(new ClaimWeather(), "Create", Latitude, Longitude, IncidentDate);
+            }
+
+            Assert.Equal(Rain, Assert.Single(_claim.Updates)[Weather]);
+        }
+
+        [Theory]
+        [InlineData(200, RainFound)]
+        [InlineData(200, NoneFound)]
+        [InlineData(401, "")]
+        [InlineData(503, "")]
+        public void NewClaim_KeepsTheWeatherItCameWith(int status, string body)
+        {
+            using (var function = LocalFunction.Answering(status, body))
+            {
+                _claim.CurrentValues["new_weatherapiurl"] = function.Url;
+                Record.Exception(() => _claim.Run(new ClaimWeather(), "Create", Latitude, Longitude, IncidentDate, Weather));
                 Assert.Single(function.Requests);
             }
 
             Assert.Empty(_claim.Updates);
         }
 
-        [Fact]
-        public void WeatherSavedTogetherWithTheDate_IsKeptWhenNoneIsFound()
+        [Theory]
+        [InlineData(RainFound)]
+        [InlineData(NoneFound)]
+        public void WeatherSavedTogetherWithTheDate_IsKept(string body)
         {
-            _claim.Stored[Weather] = "Hail, seen by the customer";
+            _claim.Stored[Weather] = Hail;
 
-            using (var function = LocalFunction.Answering(200, "{\"success\":false}"))
+            using (var function = LocalFunction.Answering(200, body))
             {
                 _claim.CurrentValues["new_weatherapiurl"] = function.Url;
                 _claim.Run(new ClaimWeather(), "Update", IncidentDate, Weather);
@@ -216,14 +237,48 @@ namespace ApexClaims.Plugins.Tests
         }
 
         [Theory]
-        [InlineData(200)]
-        [InlineData(503)]
-        public void WeatherEnteredSinceTheSave_IsKept(int status)
+        [InlineData(200, RainFound)]
+        [InlineData(200, NoneFound)]
+        [InlineData(503, "")]
+        public void WeatherEnteredDuringTheCall_IsKept(int status, string body)
         {
-            RunWithoutAResult(status, () => _claim.Stored[Weather] = "Hail, seen by the customer");
+            using (var function = LocalFunction.Answering(status, body))
+            {
+                function.WhileCalled = () => _claim.Stored[Weather] = Hail;
+                Record.Exception(() => Run(function));
+                Assert.Single(function.Requests);
+            }
 
             Assert.Empty(_claim.Updates);
-            Assert.Contains("not that of the previous place and date", _claim.TraceText);
+            Assert.Contains("came with the save or later", _claim.TraceText);
+        }
+
+        /// <summary>A failed lookup clears the old weather, and Dataverse may run the job again much later.</summary>
+        [Fact]
+        public void WeatherTypedBeforeTheRetry_IsKept()
+        {
+            RunWithoutAResult(503);
+            AssertWeatherCleared();
+            _claim.Updates.Clear();
+            _claim.Stored[Weather] = Hail;
+
+            using (var function = LocalFunction.Answering(200, RainFound))
+                Run(function);
+
+            Assert.Empty(_claim.Updates);
+        }
+
+        [Fact]
+        public void Retry_FillsTheWeatherTheFailedLookupCleared()
+        {
+            RunWithoutAResult(503);
+            AssertWeatherCleared();
+            _claim.Updates.Clear();
+
+            using (var function = LocalFunction.Answering(200, RainFound))
+                Run(function);
+
+            Assert.Equal(Rain, Assert.Single(_claim.Updates)[Weather]);
         }
 
         /// <summary>The geocoder adds the first coordinates to a new claim in an update of its own.</summary>
@@ -232,13 +287,43 @@ namespace ApexClaims.Plugins.Tests
         [InlineData(200, Longitude)]
         [InlineData(200, IncidentDate)]
         [InlineData(503, Latitude)]
-        public void FirstCompletePlaceAndDate_KeepTheWeatherTheClaimCameWith(int status, string missingColumn)
+        public void FirstCompletePlaceAndDate_KeepTheWeatherWhenNoneIsFound(int status, string missingColumn)
         {
             _claim.Before.Attributes.Remove(missingColumn);
 
             RunWithoutAResult(status);
 
             Assert.Empty(_claim.Updates);
+        }
+
+        /// <summary>That weather can be left from an earlier date or place, when the job that should clear it has failed.</summary>
+        [Theory]
+        [InlineData(Latitude)]
+        [InlineData(Longitude)]
+        [InlineData(IncidentDate)]
+        public void FirstCompletePlaceAndDate_ReplaceTheWeatherWhenSomeIsFound(string missingColumn)
+        {
+            _claim.Before.Attributes.Remove(missingColumn);
+
+            using (var function = LocalFunction.Answering(200, RainFound))
+                Run(function);
+
+            Assert.Equal(Rain, Assert.Single(_claim.Updates)[Weather]);
+        }
+
+        [Theory]
+        [InlineData(Latitude)]
+        [InlineData(Longitude)]
+        [InlineData(IncidentDate)]
+        public void FirstCompletePlaceAndDate_FillTheEmptyWeather(string missingColumn)
+        {
+            _claim.Before.Attributes.Remove(missingColumn);
+            _claim.Stored.Attributes.Remove(Weather);
+
+            using (var function = LocalFunction.Answering(200, RainFound))
+                Run(function);
+
+            Assert.Equal(Rain, Assert.Single(_claim.Updates)[Weather]);
         }
 
         [Theory]
@@ -255,21 +340,187 @@ namespace ApexClaims.Plugins.Tests
             Assert.Contains("no image named PreImage", _claim.TraceText);
         }
 
-        [Theory]
-        [InlineData(Latitude)]
-        [InlineData(Longitude)]
-        [InlineData(IncidentDate)]
-        public void ClaimChangedDuringTheCall_IsLeftToTheNextJob(string column)
+        [Fact]
+        public void StepWithoutAPreImage_StillWritesTheWeather()
         {
-            using (var function = LocalFunction.Answering(200, "{\"success\":true,\"conditions\":\"" + Rain + "\"}"))
-            {
-                function.WhileCalled = () => _claim.Stored[column] = null;
+            _claim.Before = null;
+
+            using (var function = LocalFunction.Answering(200, RainFound))
                 Run(function);
+
+            Assert.Equal(Rain, Assert.Single(_claim.Updates)[Weather]);
+        }
+
+        [Theory]
+        [InlineData(200, RainFound)]
+        [InlineData(200, NoneFound)]
+        [InlineData(503, "")]
+        public void DateChangedDuringTheCall_IsLeftToTheNextJob(int status, string body)
+        {
+            using (var function = LocalFunction.Answering(status, body))
+            {
+                function.WhileCalled = () => _claim.Stored[IncidentDate] = new DateTime(2026, 3, 12, 22, 30, 0, DateTimeKind.Utc);
+                Record.Exception(() => Run(function));
                 Assert.Single(function.Requests);
             }
 
             Assert.Empty(_claim.Updates);
-            Assert.Contains("changed in the meantime", _claim.TraceText);
+            Assert.Contains("leaving the claim to the next job", _claim.TraceText);
+        }
+
+        /// <summary>The job of that save may run after the value was entered again, and would then take the old weather for right.</summary>
+        [Theory]
+        [InlineData(Latitude, 200, RainFound)]
+        [InlineData(Longitude, 200, RainFound)]
+        [InlineData(IncidentDate, 200, RainFound)]
+        [InlineData(Latitude, 200, NoneFound)]
+        [InlineData(Longitude, 200, NoneFound)]
+        [InlineData(IncidentDate, 200, NoneFound)]
+        [InlineData(IncidentDate, 503, "")]
+        public void ValueEmptiedDuringTheCall_LosesTheOldWeather(string column, int status, string body)
+        {
+            using (var function = LocalFunction.Answering(status, body))
+            {
+                function.WhileCalled = () => _claim.Stored[column] = null;
+                Record.Exception(() => Run(function));
+                Assert.Single(function.Requests);
+            }
+
+            AssertWeatherCleared();
+        }
+
+        /// <summary>The job of the second save has an incomplete place and date in its pre-image, so it cannot tell that the weather is old.</summary>
+        [Theory]
+        [InlineData(Latitude)]
+        [InlineData(Longitude)]
+        [InlineData(IncidentDate)]
+        public void ValueEnteredRightAfterItWasCleared_IsLookedUpInASecondRun(string column)
+        {
+            AssertAsksForASecondRun(column);
+
+            using (var function = LocalFunction.Answering(200, RainFound))
+                Run(function, column);
+
+            Assert.Equal(Rain, Assert.Single(_claim.Updates)[Weather]);
+        }
+
+        [Fact]
+        public void DateWithoutWeatherEnteredRightAfterItWasCleared_LosesTheOldWeather()
+        {
+            AssertAsksForASecondRun(IncidentDate);
+
+            RunWithoutAResult(200);
+
+            AssertWeatherCleared();
+        }
+
+        /// <summary>The other job has looked it up as well, and nobody would fill it again.</summary>
+        [Fact]
+        public void DateWithTheSameWeatherEnteredRightAfterItWasCleared_KeepsTheWeather()
+        {
+            AssertAsksForASecondRun(IncidentDate);
+
+            using (var function = LocalFunction.Answering(200, "{\"success\":true,\"conditions\":\"Clear Sky\"}"))
+                Run(function);
+
+            Assert.Empty(_claim.Updates);
+        }
+
+        [Fact]
+        public void OldDateEnteredAgainRightAfterItWasCleared_KeepsItsWeather()
+        {
+            _claim.Stored[IncidentDate] = null;
+            _claim.BeforeWrite = () => _claim.Stored[IncidentDate] = _claim.Before[IncidentDate];
+
+            _claim.Run(new ClaimWeather(), "Update", IncidentDate);
+
+            Assert.Empty(_claim.Updates);
+            Assert.Contains("may be right for this place and date", _claim.TraceText);
+        }
+
+        [Theory]
+        [InlineData(Hail)]
+        [InlineData(null)]
+        public void DateAndWeatherChangedRightAfterTheDateWasCleared_NeedNoSecondRun(string weather)
+        {
+            object date = _claim.Stored[IncidentDate];
+            _claim.Stored[IncidentDate] = null;
+            _claim.BeforeWrite = () =>
+            {
+                _claim.Stored[IncidentDate] = date;
+                _claim.Stored[Weather] = weather;
+            };
+
+            _claim.Run(new ClaimWeather(), "Update", IncidentDate);
+
+            Assert.Empty(_claim.Updates);
+        }
+
+        [Theory]
+        [InlineData(200, RainFound)]
+        [InlineData(200, NoneFound)]
+        [InlineData(503, "")]
+        public void WeatherTypedRightBeforeTheWrite_IsKept(int status, string body)
+        {
+            _claim.BeforeWrite = () => _claim.Stored[Weather] = Hail;
+
+            using (var function = LocalFunction.Answering(status, body))
+            {
+                Record.Exception(() => Run(function));
+                Assert.Single(function.Requests);
+            }
+
+            Assert.Empty(_claim.Updates);
+            Assert.Contains("came with the save or later", _claim.TraceText);
+        }
+
+        /// <summary>The geocoder can write the coordinates of a new location while this job still has the weather of the old one.</summary>
+        [Theory]
+        [InlineData(Latitude)]
+        [InlineData(Longitude)]
+        public void PlaceChangedRightBeforeTheWrite_IsLeftToTheNextJob(string column)
+        {
+            _claim.BeforeWrite = () => _claim.Stored[column] = 12.5m;
+
+            using (var function = LocalFunction.Answering(200, RainFound))
+                Run(function);
+
+            Assert.Empty(_claim.Updates);
+            Assert.Contains("leaving the claim to the next job", _claim.TraceText);
+        }
+
+        [Fact]
+        public void OtherColumnSavedRightBeforeTheWrite_DoesNotStopTheUpdate()
+        {
+            _claim.BeforeWrite = () => _claim.Stored["new_description"] = "Hit from behind";
+
+            using (var function = LocalFunction.Answering(200, RainFound))
+            {
+                Run(function);
+                Assert.Single(function.Requests);
+            }
+
+            Assert.Equal(Rain, Assert.Single(_claim.Updates)[Weather]);
+        }
+
+        [Theory]
+        [InlineData(200, RainFound)]
+        [InlineData(200, NoneFound)]
+        [InlineData(401, "")]
+        public void ClaimThatIsSavedBeforeEveryWrite_AsksForARetryAfterFiveAttempts(int status, string body)
+        {
+            int saves = 0;
+            _claim.BeforeWrite = () => _claim.Stored["new_description"] = $"Save {++saves}";
+
+            using (var function = LocalFunction.Answering(status, body))
+            {
+                var error = Assert.Throws<InvalidPluginExecutionException>(() => Run(function));
+                Assert.Equal(OperationStatus.Retry, error.Status);
+                Assert.StartsWith("The claim was saved while this job was running", error.Message);
+            }
+
+            Assert.Equal(5, saves);
+            Assert.Empty(_claim.Updates);
         }
 
         [Fact]
@@ -382,7 +633,7 @@ namespace ApexClaims.Plugins.Tests
         public void FailedUpdate_FailsTheJobWithAPlainMessage()
         {
             _claim.Service
-                .Setup(s => s.Update(It.IsAny<Entity>()))
+                .Setup(s => s.Execute(It.IsAny<UpdateRequest>()))
                 .Throws(new InvalidOperationException("SQL detail"));
 
             using (var function = LocalFunction.Answering(200, "{\"success\":true,\"conditions\":\"" + Rain + "\"}"))
@@ -399,7 +650,7 @@ namespace ApexClaims.Plugins.Tests
         public void FailedClear_DoesNotReplaceTheRequestForARetry()
         {
             _claim.Service
-                .Setup(s => s.Update(It.IsAny<Entity>()))
+                .Setup(s => s.Execute(It.IsAny<UpdateRequest>()))
                 .Throws(new InvalidOperationException("SQL detail"));
 
             using (var function = LocalFunction.Answering(503, ""))
@@ -414,6 +665,21 @@ namespace ApexClaims.Plugins.Tests
             _claim.Logger.Verify(l => l.LogError(It.IsAny<InvalidOperationException>(), It.IsAny<string>(), It.IsAny<object[]>()), Times.Once);
         }
 
+        /// <summary>Runs the job of a save that empties the column, while the next save fills it again.</summary>
+        private void AssertAsksForASecondRun(string column)
+        {
+            object value = _claim.Stored[column];
+            _claim.Stored[column] = null;
+            _claim.BeforeWrite = () => _claim.Stored[column] = value;
+
+            var error = Assert.Throws<InvalidPluginExecutionException>(() => _claim.Run(new ClaimWeather(), "Update", column));
+
+            Assert.Equal(OperationStatus.Retry, error.Status);
+            Assert.StartsWith("The claim was saved while this job was running", error.Message);
+            Assert.Empty(_claim.Updates);
+            _claim.BeforeWrite = null;
+        }
+
         private void Run(LocalFunction function, string savedColumn = IncidentDate)
         {
             _claim.CurrentValues["new_weatherapiurl"] = function.Url;
@@ -421,11 +687,10 @@ namespace ApexClaims.Plugins.Tests
         }
 
         /// <summary>Status 200 means that there is no weather for the day, any other status that the lookup fails.</summary>
-        private void RunWithoutAResult(int status, Action whileCalled = null, string savedColumn = IncidentDate)
+        private void RunWithoutAResult(int status, string savedColumn = IncidentDate)
         {
             using (var function = LocalFunction.Answering(status, "{\"success\":false}"))
             {
-                function.WhileCalled = whileCalled;
                 Exception error = Record.Exception(() => Run(function, savedColumn));
 
                 Assert.Equal(status != 200, error is InvalidPluginExecutionException);

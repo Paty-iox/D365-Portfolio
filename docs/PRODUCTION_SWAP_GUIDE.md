@@ -85,15 +85,22 @@ The asynchronous service then runs the job again. After four failed attempts, th
 
 ### ClaimGeocoder
 - Runs only when the location is part of the save
-- Clears coordinates if location is empty (consistent state)
-- Clears the coordinates of the old location if the new one has no match or the lookup fails. The pre-image tells which coordinates are old, and without it they stay
-- Reads the claim again before writing: updates only if coordinates differ, and leaves the claim alone if the location changed during the lookup
+- Clears the coordinates of the old location if the location was emptied, the new one has no match or the lookup fails. The pre-image tells which coordinates are old. Without it they are only cleared if the location was emptied
+- Keeps coordinates that came with the save or later. If only one of the two is new, a match replaces both, and without a match both stay
+- Reads the claim again before writing: writes a match only if it differs and the claim still has the location that was looked up
+- Writes only if nobody has saved the claim since then, and otherwise reads and decides again
+- Clears nothing if the location was replaced again during the job, because the job of that save looks the new one up
+- Runs again before it clears old coordinates, if a location was entered after the job had found none
 
 ### ClaimWeather
 - Validates coordinates exist before API call
 - Skips future dates (no forecast data available)
-- Clears the old weather after a change of place or day if the claim now has no usable place or date, or the lookup finds nothing or fails. The pre-image tells which weather is old, and without it it stays. Weather on a claim that had no coordinates or no incident date never counts as old
-- Reads the claim again before writing: updates only if the weather differs, and leaves the claim alone if place or day changed during the lookup
+- Clears the old weather after a change of place or day if the claim now has no usable place or date, or the lookup finds nothing or fails. The pre-image tells which weather is old, and without it nothing is cleared, as on a claim that had no coordinates or no incident date before
+- Keeps weather that came with the save or later
+- Reads the claim again before writing: writes a result only if it differs and the claim still has the place and day that were looked up
+- Writes only if nobody has saved the claim since then, and otherwise reads and decides again
+- Clears nothing if the place or day was replaced again during the job, because the job of that save looks the new ones up
+- Runs again before it clears old weather, if place and date were completed after the job had found them incomplete
 
 ---
 
