@@ -8,7 +8,9 @@ const GERMAN = language('de', 'German');
 
 async function run() {
     const context = { log: Object.assign(jest.fn(), { error: jest.fn(), warn: jest.fn() }) };
-    await processFeedback(context, FEEDBACK);
+    // The clock runs for a minute, so every time limit passes.
+    const [{ reason }] = await Promise.allSettled([processFeedback(context, FEEDBACK), jest.advanceTimersByTimeAsync(60000)]);
+    if (reason) throw reason;
     return context;
 }
 
@@ -23,6 +25,11 @@ function stages(message) {
 describe('ProcessFeedback Azure Function', () => {
     beforeEach(() => {
         https.request.mockReset();
+        jest.useFakeTimers();
+    });
+
+    afterEach(() => {
+        jest.useRealTimers();
     });
 
     test('sends the analysed feedback to the topic', async () => {
@@ -70,7 +77,7 @@ describe('ProcessFeedback Azure Function', () => {
         test.each([
             ['is refused', { status: 503, body: 'busy' }, 'busy'],
             ['loses the connection', { error: 'ECONNRESET' }, 'ECONNRESET'],
-            ['gets no answer', { timeout: true }, 'did not answer in time']
+            ['gets no answer', { silent: true }, 'did not answer in time']
         ])('fails the run and sends nothing else when the send %s', async (_, answer, reason) => {
             const requests = fakeServices({ topic: [answer] });
 
@@ -108,7 +115,7 @@ describe('ProcessFeedback Azure Function', () => {
         test.each([
             ['refuses the key', { status: 401, body: '{"error":{"code":401000}}' }, 'Translator API returned 401: {"error":{"code":401000}}'],
             ['cannot be reached', { error: 'getaddrinfo ENOTFOUND' }, 'getaddrinfo ENOTFOUND'],
-            ['does not answer in time', { timeout: true }, 'Translator API did not answer in time'],
+            ['does not answer in time', { silent: true }, 'Translator API did not answer in time'],
             ['breaks off its answer', { body: '[{"translations":', breaksOff: 'aborted' }, 'aborted'],
             ['returns something other than JSON', { body: '<html></html>' }, expect.stringContaining('JSON')]
         ])('is logged as failed and stays empty when the translator %s', async (_, answer, reason) => {
@@ -137,23 +144,40 @@ describe('ProcessFeedback Azure Function', () => {
     });
 
     describe('time limits', () => {
-        test('every request has one', async () => {
-            const requests = fakeServices({ language: GERMAN });
+        test.each([
+            ['language', 10], ['translation', 10], ['sentiment', 10], ['keyPhrases', 10], ['entities', 10], ['reply', 30]
+        ])('ends the %s request after %i seconds without an answer, and the feedback still arrives', async (service, seconds) => {
+            const requests = fakeServices({ language: GERMAN, [service]: { silent: true } });
 
             await run();
 
-            expect(Object.fromEntries(requests.map(({ service, options }) => [service, options.timeout]))).toEqual({
-                language: 10000, translation: 10000, sentiment: 10000, keyPhrases: 10000, entities: 10000, reply: 30000, topic: 10000
-            });
+            expect(requests.find((request) => request.service === service).givenUpAfter).toBe(seconds * 1000);
+            expect(sentMessages(requests)).toHaveLength(1);
         });
 
-        test.each([['language'], ['translation'], ['sentiment'], ['keyPhrases'], ['entities'], ['reply']])('the feedback still arrives when the %s request gets no answer', async (service) => {
-            const requests = fakeServices({ language: GERMAN, [service]: { timeout: true } });
+        test('ends a send after 10 seconds without an answer', async () => {
+            const requests = fakeServices({ topic: { silent: true } });
+
+            await run().catch(() => { /* The run fails, so that the feedback is delivered again */ });
+
+            expect(requests.at(-1)).toMatchObject({ service: 'topic', givenUpAfter: 10000 });
+        });
+
+        test('gives no more time to an answer that arrives in small pieces', async () => {
+            const requests = fakeServices({ entities: { trickles: true } });
 
             await run();
 
-            expect(requests.find((request) => request.service === service).destroy).toHaveBeenCalled();
-            expect(sentMessages(requests)).toHaveLength(1);
+            expect(requests.find(({ service }) => service === 'entities').givenUpAfter).toBe(10000);
+            expect(sentMessages(requests)[0].pipelineError).toBe('Cognitive API did not answer in time');
+        });
+
+        test('leaves a request alone that was answered', async () => {
+            const requests = fakeServices();
+
+            await run();
+
+            expect(requests.map(({ givenUpAfter }) => givenUpAfter)).toEqual(requests.map(() => undefined));
         });
     });
 
@@ -168,20 +192,21 @@ describe('ProcessFeedback Azure Function', () => {
             expect(stages(message)).toContain('Pipeline Failure: Failed');
         });
 
-        test('keeps a sentiment that was already found', async () => {
-            const requests = fakeServices({ entities: { status: 503, body: 'down' } });
+        test.each([['keyPhrases'], ['entities']])('keeps a sentiment that was already found when the %s request fails', async (service) => {
+            const requests = fakeServices({ [service]: { status: 503, body: 'down' } });
 
             await run();
 
             const [message] = sentMessages(requests);
             expect(message).toMatchObject({ sentimentCategory: 'Negative', sentimentScore: 0.95, priority: 'Critical', priorityValue: 100000003, pipelineError: 'Cognitive API returned 503: down' });
             expect(message).not.toHaveProperty('autoResponse');
+            expect(stages(message).slice(-2)).toEqual(['Sentiment Analysis: Success', 'Pipeline Failure: Failed']);
         });
     });
 
     test.each([
         ['is down', { status: 503, body: 'down' }],
-        ['does not answer in time', { timeout: true }],
+        ['does not answer in time', { silent: true }],
         ['holds the text back', json({ choices: [{ finish_reason: 'content_filter', message: { role: 'assistant' } }] })]
     ])('replies with the template when OpenAI %s', async (_, answer) => {
         const requests = fakeServices({ reply: answer });

@@ -50,8 +50,9 @@ const ANSWERS = {
 
 /**
  * Answers each request and returns the list of requests, which grows during the run.
- * The changes name a service and what it does instead: { status, body }, { body, breaksOff }, { error } or
- * { timeout }. A list is for the first calls only. After it the service answers as usual.
+ * The changes name a service and what it does instead: { status, body }, { body, breaksOff }, { error },
+ * { silent } or { trickles }. A list is for the first calls only. After it the service answers as usual.
+ * A request that was given up has the time in givenUpAfter, in milliseconds.
  */
 function fakeServices(changes = {}) {
     Object.assign(process.env, SETTINGS);
@@ -60,17 +61,25 @@ function fakeServices(changes = {}) {
 
     https.request.mockImplementation((options, onResponse) => {
         const service = Object.keys(PATHS).find((name) => options.path.includes(PATHS[name]));
-        const request = Object.assign(new EventEmitter(), { service, options, body: '', destroy: jest.fn() });
+        const request = Object.assign(new EventEmitter(), { service, options, body: '' });
+        const start = Date.now();
+        let trickle;
+        request.destroy = () => { request.givenUpAfter = Date.now() - start; clearInterval(trickle); };
         request.write = (chunk) => { request.body += chunk; };
         request.end = () => setImmediate(() => {
             const answer = (Array.isArray(answers[service]) ? answers[service].shift() : answers[service]) || ANSWERS[service];
-            if (answer.error) { request.emit('error', new Error(answer.error)); return; }
-            if (answer.timeout) { request.emit('timeout'); return; }
-            const response = Object.assign(new EventEmitter(), { statusCode: answer.status || 200 });
-            onResponse(response);
-            response.emit('data', answer.body);
-            if (answer.breaksOff) response.emit('error', new Error(answer.breaksOff));
-            else response.emit('end');
+            if (answer.silent) return;
+            if (answer.error) {
+                request.emit('error', new Error(answer.error));
+            } else {
+                const response = Object.assign(new EventEmitter(), { statusCode: answer.status || 200 });
+                onResponse(response);
+                if (answer.trickles) { trickle = setInterval(() => response.emit('data', ' '), 1000); return; }
+                response.emit('data', answer.body);
+                if (answer.breaksOff) response.emit('error', new Error(answer.breaksOff));
+                else response.emit('end');
+            }
+            request.emit('close');
         });
         requests.push(request);
         return request;

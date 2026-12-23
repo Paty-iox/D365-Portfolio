@@ -68,9 +68,11 @@ module.exports = async function (context, mySbMsg) {
         enrichedFeedback.sentimentCategoryValue = sentimentInfo.value;
         enrichedFeedback.priority = priority;
         enrichedFeedback.priorityValue = priorityValue;
-        enrichedFeedback.keyPhrases = sentimentResult.keyPhrases.join(', ');
         enrichedFeedback.aiConfidence = sentimentResult.confidenceScores;
         processingLog.stages.push({ stage: 3, name: 'Sentiment Analysis', status: 'Success', result: { sentiment: sentimentInfo.label, confidence: confidenceScore, priority: priority }, timestamp: new Date().toISOString() });
+
+        // After the sentiment is stored, so that it stays when this request fails
+        enrichedFeedback.keyPhrases = (await extractKeyPhrases(textToAnalyze, context)).join(', ');
 
         const entityResult = await extractEntities(textToAnalyze, context);
         enrichedFeedback.entities = JSON.stringify(entityResult.entities);
@@ -146,15 +148,18 @@ async function analyzeSentiment(text, context) {
     const apiKey = process.env.COGNITIVE_KEY;
     const requestBody = JSON.stringify({ documents: [{ id: '1', language: 'en', text: text }] });
 
-    const sentimentResult = await makeCognitiveRequest(`${endpoint}/text/analytics/v3.1/sentiment`, apiKey, requestBody, context);
-    const keyPhrasesResult = await makeCognitiveRequest(`${endpoint}/text/analytics/v3.1/keyPhrases`, apiKey, requestBody, context);
+    const result = await makeCognitiveRequest(`${endpoint}/text/analytics/v3.1/sentiment`, apiKey, requestBody, context);
+    const doc = result.documents[0];
+    return { sentiment: doc.sentiment, confidenceScores: doc.confidenceScores };
+}
 
-    const doc = sentimentResult.documents[0];
-    return {
-        sentiment: doc.sentiment,
-        confidenceScores: doc.confidenceScores,
-        keyPhrases: keyPhrasesResult.documents[0]?.keyPhrases || []
-    };
+async function extractKeyPhrases(text, context) {
+    const endpoint = process.env.COGNITIVE_ENDPOINT;
+    const apiKey = process.env.COGNITIVE_KEY;
+    const requestBody = JSON.stringify({ documents: [{ id: '1', language: 'en', text: text }] });
+
+    const result = await makeCognitiveRequest(`${endpoint}/text/analytics/v3.1/keyPhrases`, apiKey, requestBody, context);
+    return result.documents[0]?.keyPhrases || [];
 }
 
 async function extractEntities(text, context) {
@@ -254,8 +259,7 @@ function post(service, url, headers, body, timeout = API_TIMEOUT_MS) {
             hostname: urlObj.hostname,
             path: urlObj.pathname + urlObj.search,
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...headers },
-            timeout
+            headers: { 'Content-Type': 'application/json', ...headers }
         };
 
         const req = https.request(options, (res) => {
@@ -271,8 +275,11 @@ function post(service, url, headers, body, timeout = API_TIMEOUT_MS) {
                 }
             });
         });
+
+        // Covers the whole request. The timeout option of https.request starts again with every part of the answer.
+        const timer = setTimeout(() => { req.destroy(); reject(new Error(`${service} did not answer in time`)); }, timeout);
+        req.on('close', () => clearTimeout(timer));
         req.on('error', reject);
-        req.on('timeout', () => { req.destroy(); reject(new Error(`${service} did not answer in time`)); });
         req.write(body);
         req.end();
     });
