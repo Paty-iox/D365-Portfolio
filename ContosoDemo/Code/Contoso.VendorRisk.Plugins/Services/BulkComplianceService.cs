@@ -2,11 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
-using System.ServiceModel;
 using Contoso.VendorRisk.Plugins.Models;
 using Microsoft.Xrm.Sdk;
+using Microsoft.Xrm.Sdk.PluginTelemetry;
 using Microsoft.Xrm.Sdk.Query;
-using Newtonsoft.Json;
 
 namespace Contoso.VendorRisk.Plugins.Services
 {
@@ -14,76 +13,27 @@ namespace Contoso.VendorRisk.Plugins.Services
     {
         private readonly IOrganizationService _service;
         private readonly ITracingService _tracingService;
+        private readonly ILogger _logger;
         private readonly BulkComplianceConfig _config;
         private readonly string _configSource;
         private readonly string _configWarning;
 
         private const int BULK_COMPLIANCE_CONFIG_TYPE = 100000001;
 
-        public BulkComplianceService(IOrganizationService service, ITracingService tracingService)
+        public BulkComplianceService(IOrganizationService service, ITracingService tracingService, ILogger logger)
         {
             _service = service;
             _tracingService = tracingService;
-            _config = LoadConfig(out _configSource, out _configWarning);
+            _logger = logger;
+
+            var config = ApiConfig<BulkComplianceConfig>.Load(service, tracingService, BULK_COMPLIANCE_CONFIG_TYPE, "Bulk Compliance Check");
+            _config = config.Settings;
+            _configSource = config.Source;
+            _configWarning = config.Warning;
         }
 
         public string ConfigSource => _configSource;
         public string ConfigWarning => _configWarning;
-
-        private BulkComplianceConfig LoadConfig(out string configSource, out string configWarning)
-        {
-            configWarning = null;
-
-            try
-            {
-                var query = new QueryExpression("contoso_apiconfig")
-                {
-                    ColumnSet = new ColumnSet("contoso_configjson"),
-                    Criteria = new FilterExpression
-                    {
-                        Conditions =
-                        {
-                            new ConditionExpression("contoso_configtype", ConditionOperator.Equal, BULK_COMPLIANCE_CONFIG_TYPE),
-                            new ConditionExpression("contoso_isactive", ConditionOperator.Equal, true),
-                            new ConditionExpression("statecode", ConditionOperator.Equal, 0)
-                        }
-                    },
-                    TopCount = 1
-                };
-
-                var results = _service.RetrieveMultiple(query);
-                if (results.Entities.Count == 0)
-                {
-                    _tracingService.Trace("WARNING: No active Bulk Compliance config found - using defaults. Check behavior may differ from expected.");
-                    configSource = ConfigurationSource.DefaultsDueToMissing;
-                    configWarning = "No active Bulk Compliance configuration found in contoso_apiconfig. Using default values.";
-                    return BulkComplianceConfig.GetDefaults();
-                }
-
-                var configJson = results.Entities[0].GetAttributeValue<string>("contoso_configjson");
-                if (string.IsNullOrEmpty(configJson))
-                {
-                    _tracingService.Trace("WARNING: Config JSON is empty - using defaults. Check behavior may differ from expected.");
-                    configSource = ConfigurationSource.DefaultsDueToEmpty;
-                    configWarning = "Bulk Compliance configuration record exists but JSON is empty. Using default values.";
-                    return BulkComplianceConfig.GetDefaults();
-                }
-
-                var config = JsonConvert.DeserializeObject<BulkComplianceConfig>(configJson);
-                config.MergeWithDefaults();
-
-                _tracingService.Trace("Loaded Bulk Compliance config from Dataverse");
-                configSource = ConfigurationSource.Database;
-                return config;
-            }
-            catch (Exception ex)
-            {
-                _tracingService.Trace("ERROR loading config: {0} - using defaults. Check behavior may differ from expected.", ex.Message);
-                configSource = ConfigurationSource.DefaultsDueToError;
-                configWarning = $"Error loading Bulk Compliance configuration: {ex.Message}. Using default values.";
-                return BulkComplianceConfig.GetDefaults();
-            }
-        }
 
         public BulkComplianceResult ExecuteBulkCheck(BulkComplianceInput input)
         {
@@ -93,7 +43,7 @@ namespace Contoso.VendorRisk.Plugins.Services
             // Track requested count upfront (before any processing)
             result.RequestedCount = input.VendorIds.Count;
 
-            _tracingService.Trace("Starting BulkComplianceCheck for {0} vendors (OPTIMIZED)", input.VendorIds.Count);
+            _tracingService.Trace("Starting BulkComplianceCheck for {0} vendors", input.VendorIds.Count);
 
             // Validate vendor count
             if (input.VendorIds.Count > _config.MaxVendorsPerCall)
@@ -102,15 +52,12 @@ namespace Contoso.VendorRisk.Plugins.Services
                     $"Vendor count ({input.VendorIds.Count}) exceeds maximum allowed ({_config.MaxVendorsPerCall}).");
             }
 
-            // Determine which checks to run
-            var checksToRun = GetChecksToRun(input.CheckTypes);
-            _tracingService.Trace("Checks to run: {0}", string.Join(", ", checksToRun));
+            // No check types means every check that is turned on
+            var checkTypes = input.CheckTypes.Count > 0 ? input.CheckTypes : _config.EnabledCheckTypes;
+            _tracingService.Trace("Requested checks: {0}. Turned on: {1}", string.Join(", ", checkTypes), string.Join(", ", _config.EnabledCheckTypes));
 
-            // OPTIMIZATION: Batch load all data upfront
-            _tracingService.Trace("Loading all vendor data in batch...");
-            var sw = Stopwatch.StartNew();
             var allVendorData = GetAllVendorData(input.VendorIds);
-            _tracingService.Trace("Vendor data loaded in {0}ms", sw.ElapsedMilliseconds);
+            _tracingService.Trace("Vendor data loaded after {0}ms", stopwatch.ElapsedMilliseconds);
 
             // Get all vendor numbers for external lookups
             var vendorNumbers = allVendorData.Values
@@ -118,17 +65,30 @@ namespace Contoso.VendorRisk.Plugins.Services
                 .Select(v => v.VendorNumber)
                 .ToList();
 
-            sw.Restart();
-            var allComplianceData = GetAllComplianceData(input.VendorIds);
-            _tracingService.Trace("Compliance data loaded in {0}ms", sw.ElapsedMilliseconds);
+            // Each source is read only for a check that uses it
+            bool WillRun(string checkType) => checkTypes.Contains(checkType) && _config.EnabledCheckTypes.Contains(checkType);
 
-            sw.Restart();
-            var allErpData = GetAllERPData(vendorNumbers);
-            _tracingService.Trace("ERP data loaded in {0}ms ({1} records)", sw.ElapsedMilliseconds, allErpData.Count);
+            var allComplianceData = new Dictionary<Guid, ComplianceData>();
+            if (WillRun(CheckType.DocumentExpiry))
+            {
+                allComplianceData = ComplianceDocuments.CountByVendor(
+                    _service, input.VendorIds, DateTime.UtcNow.Date, _config.DocumentExpiryWarningDays);
+                _tracingService.Trace("Compliance data loaded after {0}ms", stopwatch.ElapsedMilliseconds);
+            }
 
-            sw.Restart();
-            var allRegistryData = GetAllRegistryData(vendorNumbers, out bool registryFetchFailed);
-            _tracingService.Trace("Registry data loaded in {0}ms ({1} records, fetchFailed={2})", sw.ElapsedMilliseconds, allRegistryData.Count, registryFetchFailed);
+            var allErpData = new Dictionary<string, ERPVendorData>();
+            if (WillRun(CheckType.ERPStatus))
+            {
+                allErpData = GetAllERPData(vendorNumbers);
+                _tracingService.Trace("ERP data loaded after {0}ms ({1} records)", stopwatch.ElapsedMilliseconds, allErpData.Count);
+            }
+
+            var allRegistryData = new Dictionary<string, ComplianceRegistryData>();
+            if (WillRun(CheckType.SAMStatus) || WillRun(CheckType.Debarment) || WillRun(CheckType.OSHAViolations))
+            {
+                allRegistryData = GetAllRegistryData(vendorNumbers);
+                _tracingService.Trace("Registry data loaded after {0}ms ({1} records)", stopwatch.ElapsedMilliseconds, allRegistryData.Count);
+            }
 
             // Process each vendor using pre-loaded data
             var failFastTriggered = false;
@@ -148,12 +108,11 @@ namespace Contoso.VendorRisk.Plugins.Services
 
                 var vendorResult = ProcessVendorWithCachedData(
                     vendorId,
-                    checksToRun,
+                    checkTypes,
                     allVendorData,
                     allComplianceData,
                     allErpData,
-                    allRegistryData,
-                    registryFetchFailed);
+                    allRegistryData);
 
                 result.Results.Add(vendorResult);
 
@@ -173,7 +132,7 @@ namespace Contoso.VendorRisk.Plugins.Services
             }
 
             result.ProcessedCount = result.Results.Count;
-            result.TotalVendors = result.RequestedCount; // TotalVendors now reflects what was requested
+            result.TotalVendors = result.RequestedCount;
             stopwatch.Stop();
             result.ExecutionTimeMs = stopwatch.ElapsedMilliseconds;
 
@@ -188,28 +147,13 @@ namespace Contoso.VendorRisk.Plugins.Services
             return result;
         }
 
-        private List<string> GetChecksToRun(List<string> requestedChecks)
-        {
-            if (requestedChecks == null || requestedChecks.Count == 0)
-            {
-                return _config.EnabledCheckTypes;
-            }
-
-            // Return normalized check type names from EnabledCheckTypes (not original casing)
-            // to ensure case-sensitive switch in RunCheck matches correctly
-            return _config.EnabledCheckTypes
-                .Where(e => requestedChecks.Any(c => string.Equals(e, c, StringComparison.OrdinalIgnoreCase)))
-                .ToList();
-        }
-
         private VendorComplianceResult ProcessVendorWithCachedData(
             Guid vendorId,
-            List<string> checksToRun,
+            List<string> checkTypes,
             Dictionary<Guid, VendorData> vendorDataCache,
             Dictionary<Guid, ComplianceData> complianceDataCache,
             Dictionary<string, ERPVendorData> erpDataCache,
-            Dictionary<string, ComplianceRegistryData> registryDataCache,
-            bool registryFetchFailed)
+            Dictionary<string, ComplianceRegistryData> registryDataCache)
         {
             var result = new VendorComplianceResult
             {
@@ -223,7 +167,7 @@ namespace Contoso.VendorRisk.Plugins.Services
                 {
                     result.OverallStatus = CheckStatus.Fail;
                     result.ErrorMessage = "Vendor not found";
-                    result.FailedChecks = checksToRun.Count;
+                    result.FailedChecks = checkTypes.Count;
                     return result;
                 }
 
@@ -246,9 +190,16 @@ namespace Contoso.VendorRisk.Plugins.Services
                 }
 
                 // Run each check
-                foreach (var checkType in checksToRun)
+                foreach (var checkType in checkTypes)
                 {
-                    var check = RunCheck(checkType, complianceData, erpData, registryData, registryFetchFailed);
+                    var check = _config.EnabledCheckTypes.Contains(checkType)
+                        ? RunCheck(checkType, vendorData, complianceData, erpData, registryData)
+                        : new ComplianceCheck
+                        {
+                            CheckType = checkType,
+                            Status = CheckStatus.Skipped,
+                            Message = "This check is turned off in the configuration"
+                        };
                     result.Checks.Add(check);
 
                     if (check.Status == CheckStatus.Fail)
@@ -261,10 +212,11 @@ namespace Contoso.VendorRisk.Plugins.Services
             }
             catch (Exception ex)
             {
-                _tracingService.Trace("Error processing vendor {0}: {1}", vendorId, ex.Message);
+                _tracingService.Trace("Error processing vendor {0}: {1}", vendorId, ex.ToString());
+                _logger?.LogError(ex, "BulkComplianceCheck could not check vendor {0}", vendorId);
                 result.OverallStatus = CheckStatus.Fail;
-                result.ErrorMessage = $"Processing error: {ex.Message}";
-                result.FailedChecks = checksToRun.Count;
+                result.ErrorMessage = "This vendor could not be checked. Try again, and contact your administrator if the problem continues.";
+                result.FailedChecks = checkTypes.Count;
             }
 
             return result;
@@ -276,138 +228,29 @@ namespace Contoso.VendorRisk.Plugins.Services
         {
             var result = new Dictionary<Guid, VendorData>();
 
-            try
+            var query = new QueryExpression("contoso_vendor")
             {
-                var query = new QueryExpression("contoso_vendor")
+                ColumnSet = new ColumnSet("contoso_vendorid", "contoso_vendornumber", "contoso_vendorname"),
+                Criteria = new FilterExpression
                 {
-                    ColumnSet = new ColumnSet("contoso_vendorid", "contoso_vendornumber", "contoso_vendorname"),
-                    Criteria = new FilterExpression
+                    Conditions =
                     {
-                        Conditions =
-                        {
-                            new ConditionExpression("contoso_vendorid", ConditionOperator.In, vendorIds.Cast<object>().ToArray())
-                        }
+                        new ConditionExpression("contoso_vendorid", ConditionOperator.In, vendorIds.Cast<object>().ToArray())
                     }
-                };
-
-                var entities = _service.RetrieveMultiple(query);
-
-                foreach (var entity in entities.Entities)
-                {
-                    var vendorId = entity.Id;
-                    result[vendorId] = new VendorData
-                    {
-                        VendorId = vendorId,
-                        VendorNumber = entity.GetAttributeValue<string>("contoso_vendornumber"),
-                        VendorName = entity.GetAttributeValue<string>("contoso_vendorname")
-                    };
                 }
-            }
-            catch (Exception ex)
+            };
+
+            var entities = _service.RetrieveMultiple(query);
+
+            foreach (var entity in entities.Entities)
             {
-                _tracingService.Trace("Error batch loading vendors: {0}", ex.Message);
-            }
-
-            return result;
-        }
-
-        private Dictionary<Guid, ComplianceData> GetAllComplianceData(List<Guid> vendorIds)
-        {
-            var result = new Dictionary<Guid, ComplianceData>();
-            var today = DateTime.UtcNow.Date;
-            var warningDate = today.AddDays(_config.DocumentExpiryWarningDays);
-
-            try
-            {
-                var query = new QueryExpression("contoso_compliancerecord")
+                var vendorId = entity.Id;
+                result[vendorId] = new VendorData
                 {
-                    ColumnSet = new ColumnSet("contoso_vendor", "contoso_expirationdate", "statecode"),
-                    Criteria = new FilterExpression
-                    {
-                        Conditions =
-                        {
-                            new ConditionExpression("contoso_vendor", ConditionOperator.In, vendorIds.Cast<object>().ToArray())
-                        }
-                    },
-                    PageInfo = new PagingInfo
-                    {
-                        Count = 5000,
-                        PageNumber = 1,
-                        ReturnTotalRecordCount = false
-                    }
+                    VendorId = vendorId,
+                    VendorNumber = entity.GetAttributeValue<string>("contoso_vendornumber"),
+                    VendorName = entity.GetAttributeValue<string>("contoso_vendorname")
                 };
-
-                EntityCollection records;
-                int totalRecordsProcessed = 0;
-
-                do
-                {
-                    records = _service.RetrieveMultiple(query);
-                    totalRecordsProcessed += records.Entities.Count;
-
-                    foreach (var record in records.Entities)
-                    {
-                        var vendorRef = record.GetAttributeValue<EntityReference>("contoso_vendor");
-                        if (vendorRef == null) continue;
-
-                        var vendorId = vendorRef.Id;
-                        if (!result.ContainsKey(vendorId))
-                        {
-                            result[vendorId] = new ComplianceData();
-                        }
-
-                        var data = result[vendorId];
-                        data.TotalDocuments++;
-
-                        var expirationDate = record.GetAttributeValue<DateTime?>("contoso_expirationdate");
-                        var stateCode = record.GetAttributeValue<OptionSetValue>("statecode")?.Value ?? 0;
-
-                        if (stateCode == 0) // Active document
-                        {
-                            if (expirationDate.HasValue)
-                            {
-                                if (expirationDate.Value >= today)
-                                {
-                                    data.CurrentDocuments++;
-                                    if (expirationDate.Value <= warningDate)
-                                    {
-                                        data.ExpiringSoonDocuments++;
-                                    }
-                                }
-                                else
-                                {
-                                    data.ExpiredDocuments++;
-                                }
-                            }
-                            else
-                            {
-                                // Active document without expiration date - unknown compliance status
-                                data.MissingExpirationDocuments++;
-                            }
-                        }
-                        else if (stateCode == 1) // Inactive document
-                        {
-                            data.ExpiredDocuments++;
-                        }
-                    }
-
-                    // Set up next page
-                    if (records.MoreRecords)
-                    {
-                        query.PageInfo.PageNumber++;
-                        query.PageInfo.PagingCookie = records.PagingCookie;
-                    }
-
-                } while (records.MoreRecords);
-
-                if (totalRecordsProcessed > 5000)
-                {
-                    _tracingService.Trace("Paged through {0} compliance records across multiple pages", totalRecordsProcessed);
-                }
-            }
-            catch (Exception ex)
-            {
-                _tracingService.Trace("Error batch loading compliance data: {0}", ex.Message);
             }
 
             return result;
@@ -449,22 +292,20 @@ namespace Contoso.VendorRisk.Plugins.Services
                     }
                 }
             }
-            catch (FaultException<OrganizationServiceFault> ex)
-            {
-                _tracingService.Trace("ERP Virtual Table batch error: {0}", ex.Message);
-            }
             catch (Exception ex)
             {
-                _tracingService.Trace("Error batch loading ERP data: {0}", ex.Message);
+                _tracingService.Trace("Error batch loading ERP data: {0}", ex.ToString());
+                throw new InvalidPluginExecutionException(
+                    "The ERP records could not be read, so no vendor was checked. " +
+                    "Wait a minute and try again, and contact your administrator if the problem continues.", ex);
             }
 
             return result;
         }
 
-        private Dictionary<string, ComplianceRegistryData> GetAllRegistryData(List<string> vendorNumbers, out bool registryFetchFailed)
+        private Dictionary<string, ComplianceRegistryData> GetAllRegistryData(List<string> vendorNumbers)
         {
             var result = new Dictionary<string, ComplianceRegistryData>(StringComparer.OrdinalIgnoreCase);
-            registryFetchFailed = false;
 
             if (vendorNumbers == null || vendorNumbers.Count == 0)
                 return result;
@@ -497,27 +338,28 @@ namespace Contoso.VendorRisk.Plugins.Services
                     var vendorNumber = entity.GetAttributeValue<string>("contoso_name");
                     if (!string.IsNullOrEmpty(vendorNumber))
                     {
-                        result[vendorNumber] = new ComplianceRegistryData
+                        var record = new ComplianceRegistryData
                         {
                             VendorNumber = vendorNumber,
                             SAMStatus = entity.GetAttributeValue<string>("contoso_samstatus"),
                             SAMExpiry = entity.GetAttributeValue<DateTime?>("contoso_samexpiry"),
                             OSHAViolationCount = entity.GetAttributeValue<int?>("contoso_oshaviolationcount"),
                             OSHALastInspection = entity.GetAttributeValue<DateTime?>("contoso_oshalastinspection"),
-                            Debarred = entity.GetAttributeValue<bool?>("contoso_debarred") ?? false
+                            Debarred = entity.GetAttributeValue<bool?>("contoso_debarred")
                         };
+
+                        // A vendor with two records is debarred when one of them says so
+                        if (!result.TryGetValue(vendorNumber, out var earlier) || (record.Debarred == true && earlier.Debarred != true))
+                            result[vendorNumber] = record;
                     }
                 }
             }
-            catch (FaultException<OrganizationServiceFault> ex)
-            {
-                _tracingService.Trace("CRITICAL: Registry Virtual Table batch error - debarment verification will fail closed: {0}", ex.Message);
-                registryFetchFailed = true;
-            }
             catch (Exception ex)
             {
-                _tracingService.Trace("CRITICAL: Error batch loading registry data - debarment verification will fail closed: {0}", ex.Message);
-                registryFetchFailed = true;
+                _tracingService.Trace("Error batch loading registry data: {0}", ex.ToString());
+                throw new InvalidPluginExecutionException(
+                    "The compliance registry could not be read, so no vendor was checked. " +
+                    "Wait a minute and try again, and contact your administrator if the problem continues.", ex);
             }
 
             return result;
@@ -527,28 +369,30 @@ namespace Contoso.VendorRisk.Plugins.Services
 
         #region Check Methods
 
-        private ComplianceCheck RunCheck(string checkType, ComplianceData complianceData, ERPVendorData erpData, ComplianceRegistryData registryData, bool registryFetchFailed)
+        private ComplianceCheck RunCheck(string checkType, VendorData vendor, ComplianceData complianceData, ERPVendorData erpData, ComplianceRegistryData registryData)
         {
             switch (checkType)
             {
                 case CheckType.DocumentExpiry:
                     return DocumentExpiryCheck(complianceData);
                 case CheckType.SAMStatus:
-                    return SAMStatusCheck(registryData, registryFetchFailed);
+                    return SAMStatusCheck(vendor, registryData);
                 case CheckType.Debarment:
-                    return DebarmentCheck(registryData, registryFetchFailed);
+                    return DebarmentCheck(vendor, registryData);
                 case CheckType.OSHAViolations:
-                    return OSHAViolationsCheck(registryData, registryFetchFailed);
+                    return OSHAViolationsCheck(vendor, registryData);
                 case CheckType.ERPStatus:
-                    return ERPStatusCheck(erpData);
+                    return ERPStatusCheck(vendor, erpData);
                 default:
-                    return new ComplianceCheck
-                    {
-                        CheckType = checkType,
-                        Status = CheckStatus.Skipped,
-                        Message = "Unknown check type"
-                    };
+                    throw new ArgumentOutOfRangeException(nameof(checkType), checkType, "Unknown check type");
             }
+        }
+
+        private static string NoDataMessage(VendorData vendor, string source)
+        {
+            return string.IsNullOrEmpty(vendor.VendorNumber)
+                ? $"{source} data could not be looked up because the vendor has no vendor number"
+                : $"No {source} data available";
         }
 
         private ComplianceCheck DocumentExpiryCheck(ComplianceData data)
@@ -594,22 +438,14 @@ namespace Contoso.VendorRisk.Plugins.Services
             return check;
         }
 
-        private ComplianceCheck SAMStatusCheck(ComplianceRegistryData data, bool registryFetchFailed)
+        private ComplianceCheck SAMStatusCheck(VendorData vendor, ComplianceRegistryData data)
         {
             var check = new ComplianceCheck { CheckType = CheckType.SAMStatus };
 
             if (data == null)
             {
-                // If registry fetch failed, fail closed to prevent bypassing SAM verification
-                if (registryFetchFailed)
-                {
-                    check.Status = CheckStatus.Fail;
-                    check.Message = "CRITICAL: Registry lookup failed - SAM verification cannot be bypassed";
-                    check.Details["registryFetchFailed"] = true;
-                    return check;
-                }
                 check.Status = CheckStatus.Warning;
-                check.Message = "No SAM.gov data available";
+                check.Message = NoDataMessage(vendor, "SAM.gov");
                 return check;
             }
 
@@ -650,28 +486,25 @@ namespace Contoso.VendorRisk.Plugins.Services
             return check;
         }
 
-        private ComplianceCheck DebarmentCheck(ComplianceRegistryData data, bool registryFetchFailed)
+        private ComplianceCheck DebarmentCheck(VendorData vendor, ComplianceRegistryData data)
         {
             var check = new ComplianceCheck { CheckType = CheckType.Debarment };
 
             if (data == null)
             {
-                // If registry fetch failed, fail closed to prevent bypassing debarment verification
-                if (registryFetchFailed)
-                {
-                    check.Status = CheckStatus.Fail;
-                    check.Message = "CRITICAL: Registry lookup failed - debarment verification cannot be bypassed";
-                    check.Details["registryFetchFailed"] = true;
-                    return check;
-                }
                 check.Status = CheckStatus.Warning;
-                check.Message = "No debarment data available";
+                check.Message = NoDataMessage(vendor, "debarment");
                 return check;
             }
 
             check.Details["debarred"] = data.Debarred;
 
-            if (data.Debarred)
+            if (data.Debarred == null)
+            {
+                check.Status = CheckStatus.Warning;
+                check.Message = "Debarment status not recorded";
+            }
+            else if (data.Debarred.Value)
             {
                 check.Status = CheckStatus.Fail;
                 check.Message = "CRITICAL: Vendor is debarred";
@@ -685,30 +518,27 @@ namespace Contoso.VendorRisk.Plugins.Services
             return check;
         }
 
-        private ComplianceCheck OSHAViolationsCheck(ComplianceRegistryData data, bool registryFetchFailed)
+        private ComplianceCheck OSHAViolationsCheck(VendorData vendor, ComplianceRegistryData data)
         {
             var check = new ComplianceCheck { CheckType = CheckType.OSHAViolations };
 
             if (data == null)
             {
-                // If registry fetch failed, fail closed to prevent bypassing OSHA verification
-                if (registryFetchFailed)
-                {
-                    check.Status = CheckStatus.Fail;
-                    check.Message = "CRITICAL: Registry lookup failed - OSHA verification cannot be bypassed";
-                    check.Details["registryFetchFailed"] = true;
-                    return check;
-                }
                 check.Status = CheckStatus.Warning;
-                check.Message = "No OSHA data available";
+                check.Message = NoDataMessage(vendor, "OSHA");
                 return check;
             }
 
-            var violationCount = data.OSHAViolationCount ?? 0;
+            var violationCount = data.OSHAViolationCount;
             check.Details["violationCount"] = violationCount;
             check.Details["lastInspection"] = data.OSHALastInspection?.ToString("yyyy-MM-dd") ?? "N/A";
 
-            if (violationCount > _config.MaxOSHAViolations)
+            if (violationCount == null)
+            {
+                check.Status = CheckStatus.Warning;
+                check.Message = "OSHA violations not recorded";
+            }
+            else if (violationCount > _config.MaxOSHAViolations)
             {
                 check.Status = CheckStatus.Fail;
                 check.Message = $"{violationCount} OSHA violations (exceeds max of {_config.MaxOSHAViolations})";
@@ -732,14 +562,14 @@ namespace Contoso.VendorRisk.Plugins.Services
             return check;
         }
 
-        private ComplianceCheck ERPStatusCheck(ERPVendorData data)
+        private ComplianceCheck ERPStatusCheck(VendorData vendor, ERPVendorData data)
         {
             var check = new ComplianceCheck { CheckType = CheckType.ERPStatus };
 
             if (data == null)
             {
                 check.Status = CheckStatus.Warning;
-                check.Message = "No ERP data available";
+                check.Message = NoDataMessage(vendor, "ERP");
                 return check;
             }
 
@@ -781,10 +611,8 @@ namespace Contoso.VendorRisk.Plugins.Services
             if (checks.Any(c => c.Status == CheckStatus.Fail))
                 return CheckStatus.Fail;
 
-            if (checks.Any(c => c.Status == CheckStatus.Warning))
-                return CheckStatus.Warning;
-
-            if (checks.All(c => c.Status == CheckStatus.Skipped))
+            // A check that did not run is not a pass
+            if (checks.Any(c => c.Status == CheckStatus.Warning || c.Status == CheckStatus.Skipped))
                 return CheckStatus.Warning;
 
             return CheckStatus.Pass;

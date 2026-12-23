@@ -1,13 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Contoso.VendorRisk.Plugins.Models
 {
     public static class ConfigurationSource
     {
         public const string Database = "Database";
-        public const string Defaults = "Defaults";
-        public const string DefaultsDueToError = "Defaults (Error)";
         public const string DefaultsDueToMissing = "Defaults (Not Found)";
         public const string DefaultsDueToEmpty = "Defaults (Empty Config)";
     }
@@ -120,18 +119,15 @@ namespace Contoso.VendorRisk.Plugins.Models
         public DateTime? SAMExpiry { get; set; }
         public int? OSHAViolationCount { get; set; }
         public DateTime? OSHALastInspection { get; set; }
-        public bool Debarred { get; set; }
+
+        /// <summary>Null when the registry does not say.</summary>
+        public bool? Debarred { get; set; }
     }
 
-    // TODO: Future enhancements for config robustness:
-    // 1. Add Validate() method to RiskScoringConfig that returns list of validation errors
-    // 2. Add contoso_isdraft field to table for draft/active config pattern
-    // 3. Add contoso_version field for config versioning and rollback support
-    // 4. Create separate validation plugin on contoso_apiconfig (PreCreate/PreUpdate)
-    // 5. Add contoso_validationerrors field to store validation results on the record
-
-    public class RiskScoringConfig
+    public class RiskScoringConfig : IApiConfig
     {
+        private const int MaxDays = 3650;
+
         public WeightsConfig Weights { get; set; }
         public ThresholdsConfig Thresholds { get; set; }
         public DeductionsConfig Deductions { get; set; }
@@ -263,10 +259,46 @@ namespace Contoso.VendorRisk.Plugins.Models
             DocumentExpiryWarningDays = DocumentExpiryWarningDays ?? defaults.DocumentExpiryWarningDays;
         }
 
-        public decimal GetWeightSum()
+        /// <summary>Call after MergeWithDefaults, so that every setting has a value.</summary>
+        public string FindProblem()
         {
-            if (Weights == null) return 0;
-            return (Weights.Compliance ?? 0) + (Weights.Payment ?? 0) + (Weights.Tenure ?? 0) + (Weights.Documentation ?? 0);
+            if (!AreBetween(0, 1, Weights.Compliance, Weights.Payment, Weights.Tenure, Weights.Documentation))
+                return "Each of the Weights must be between 0 and 1.";
+
+            var weightSum = Weights.Compliance + Weights.Payment + Weights.Tenure + Weights.Documentation;
+            if (!AreBetween(0.99m, 1.01m, weightSum))
+                return $"The Weights must add up to 1, not {weightSum}.";
+
+            if (!(0 <= Thresholds.Low && Thresholds.Low < Thresholds.Medium && Thresholds.Medium < Thresholds.High && Thresholds.High < Thresholds.Critical && Thresholds.Critical <= 100))
+                return "The Thresholds must go up from Low to Medium to High to Critical, and stay between 0 and 100.";
+
+            if (!AreBetween(0, 100,
+                    Deductions.ExpiredDocumentPer, Deductions.ExpiredDocumentMax,
+                    Deductions.ExpiringSoonPer, Deductions.ExpiringSoonMax,
+                    Deductions.Debarred, Deductions.SamExpired, Deductions.SamInactive,
+                    Deductions.OshaViolationPer, Deductions.OshaViolationMax,
+                    Deductions.ErpOnHold, Deductions.PaymentSlow45, Deductions.PaymentSlow60, Deductions.PaymentSlow60Plus,
+                    Deductions.NoDocuments, Deductions.MissingVendorNumber))
+                return "Each of the Deductions must be between 0 and 100.";
+
+            if (!AreBetween(0, 100, TenureScores.Established.Score, TenureScores.Mature.Score, TenureScores.Growing.Score, TenureScores.New.Score))
+                return "Each Score in TenureScores must be between 0 and 100.";
+
+            if (!(TenureScores.Established.Years >= TenureScores.Mature.Years && TenureScores.Mature.Years >= TenureScores.Growing.Years && TenureScores.Growing.Years >= TenureScores.New.Years && TenureScores.New.Years >= 0))
+                return "The Years in TenureScores must go down from Established to Mature to Growing to New.";
+
+            if (!AreBetween(1, MaxDays, ReviewDays.Critical, ReviewDays.High, ReviewDays.Medium, ReviewDays.Low))
+                return $"Each of the ReviewDays must be between 1 and {MaxDays}.";
+
+            if (!AreBetween(0, MaxDays, DocumentExpiryWarningDays))
+                return $"DocumentExpiryWarningDays must be between 0 and {MaxDays}.";
+
+            return null;
+        }
+
+        private static bool AreBetween(decimal lowest, decimal highest, params decimal?[] values)
+        {
+            return values.All(value => value >= lowest && value <= highest);
         }
     }
 
