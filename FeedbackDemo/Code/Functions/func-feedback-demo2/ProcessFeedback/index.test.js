@@ -1,0 +1,221 @@
+const https = require('https');
+const processFeedback = require('./index');
+const { FEEDBACK, fakeServices, json, language } = require('../fakeServices');
+
+jest.mock('https');
+
+const GERMAN = language('de', 'German');
+
+async function run() {
+    const context = { log: Object.assign(jest.fn(), { error: jest.fn(), warn: jest.fn() }) };
+    // The clock runs for a minute, so every time limit passes.
+    const [{ reason }] = await Promise.allSettled([processFeedback(context, FEEDBACK), jest.advanceTimersByTimeAsync(60000)]);
+    if (reason) throw reason;
+    return context;
+}
+
+function sentMessages(requests) {
+    return requests.filter(({ service }) => service === 'topic').map(({ body }) => JSON.parse(body));
+}
+
+function stages(message) {
+    return JSON.parse(message.processingLog).stages.map(({ name, status }) => `${name}: ${status}`);
+}
+
+describe('ProcessFeedback Azure Function', () => {
+    beforeEach(() => {
+        https.request.mockReset();
+        jest.useFakeTimers();
+    });
+
+    afterEach(() => {
+        jest.useRealTimers();
+    });
+
+    test('sends the analysed feedback to the topic', async () => {
+        const requests = fakeServices();
+
+        await run();
+
+        const messages = sentMessages(requests);
+        expect(messages).toHaveLength(1);
+        expect(messages[0]).toMatchObject({
+            ...FEEDBACK,
+            detectedLanguage: 'en',
+            originalText: FEEDBACK.feedbackText,
+            translatedText: null,
+            sentimentCategory: 'Negative',
+            sentimentCategoryValue: 100000002,
+            sentimentScore: 0.95,
+            priority: 'Critical',
+            priorityValue: 100000003,
+            autoResponse: 'Dear customer,\n\nWe are sorry.'
+        });
+        expect(messages[0]).not.toHaveProperty('pipelineError');
+        expect(stages(messages[0])).toEqual([
+            'Language Detection: Success', 'Translation: Skipped', 'Sentiment Analysis: Success',
+            'Entity Extraction: Success', 'Auto-Response Generation: Success'
+        ]);
+
+        const { options, body } = requests.at(-1);
+        expect(options).toMatchObject({ hostname: 'sb-feedback-demo.servicebus.windows.net', path: '/feedback-analyzed/messages', method: 'POST' });
+        expect(options.headers).toMatchObject({ 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), sentimentCategory: 'Negative', priority: 'Critical' });
+        expect(options.headers.Authorization).toMatch(/^SharedAccessSignature sr=https%3A%2F%2Fsb-feedback-demo\.servicebus\.windows\.net%2Ffeedback-analyzed&sig=/);
+    });
+
+    test('names the feedback in the log', async () => {
+        fakeServices();
+
+        const context = await run();
+
+        expect(context.log).toHaveBeenCalledWith('Feedback ID:', FEEDBACK.id);
+        expect(context.log).toHaveBeenCalledWith('Complete:', FEEDBACK.id, '|', 'Negative', '|', 'Critical');
+    });
+
+    describe('when the message cannot be sent', () => {
+        // Only the first send fails, so a second message in place of the analysis would get through.
+        test.each([
+            ['is refused', { status: 503, body: 'busy' }, 'busy'],
+            ['loses the connection', { error: 'ECONNRESET' }, 'ECONNRESET'],
+            ['gets no answer', { silent: true }, 'did not answer in time']
+        ])('fails the run and sends nothing else when the send %s', async (_, answer, reason) => {
+            const requests = fakeServices({ topic: [answer] });
+
+            await expect(run()).rejects.toThrow(reason);
+
+            expect(sentMessages(requests)).toEqual([expect.objectContaining({ sentimentCategory: 'Negative', priority: 'Critical', sentimentScore: 0.95 })]);
+        });
+
+        test('uses the same message id when the feedback is delivered again', async () => {
+            const requests = fakeServices({ topic: [{ status: 503, body: 'busy' }] });
+
+            await run().catch(() => { /* Service Bus delivers the feedback again */ });
+            await run();
+
+            const properties = requests.filter(({ service }) => service === 'topic').map(({ options }) => JSON.parse(options.headers.BrokerProperties));
+            expect(properties).toEqual([
+                { MessageId: FEEDBACK.id, Label: 'Negative' },
+                { MessageId: FEEDBACK.id, Label: 'Negative' }
+            ]);
+        });
+    });
+
+    describe('translation', () => {
+        test('analyses the translation of feedback in another language', async () => {
+            const requests = fakeServices({ language: GERMAN });
+
+            await run();
+
+            const [message] = sentMessages(requests);
+            expect(message).toMatchObject({ originalText: FEEDBACK.feedbackText, translatedText: 'The parcel came late.' });
+            expect(stages(message)).toContain('Translation: Success');
+            expect(requests.find(({ service }) => service === 'sentiment').body).toContain('The parcel came late.');
+        });
+
+        test.each([
+            ['refuses the key', { status: 401, body: '{"error":{"code":401000}}' }, 'Translator API returned 401: {"error":{"code":401000}}'],
+            ['cannot be reached', { error: 'getaddrinfo ENOTFOUND' }, 'getaddrinfo ENOTFOUND'],
+            ['does not answer in time', { silent: true }, 'Translator API did not answer in time'],
+            ['breaks off its answer', { body: '[{"translations":', breaksOff: 'aborted' }, 'aborted'],
+            ['returns something other than JSON', { body: '<html></html>' }, expect.stringContaining('JSON')]
+        ])('is logged as failed and stays empty when the translator %s', async (_, answer, reason) => {
+            const requests = fakeServices({ language: GERMAN, translation: answer });
+
+            await run();
+
+            const [message] = sentMessages(requests);
+            expect(message).toMatchObject({ originalText: FEEDBACK.feedbackText, translatedText: null, sentimentCategory: 'Negative' });
+            expect(message).not.toHaveProperty('pipelineError');
+            expect(JSON.parse(message.processingLog)).toMatchObject({
+                successfulStages: 4,
+                stages: expect.arrayContaining([expect.objectContaining({ stage: 2, name: 'Translation', status: 'Failed', error: reason })])
+            });
+            expect(requests.find(({ service }) => service === 'sentiment').body).toContain(FEEDBACK.feedbackText);
+        });
+
+        test('leaves room in the processing log when the translator returns a long error page', async () => {
+            const requests = fakeServices({ language: GERMAN, translation: { status: 502, body: '<html>'.repeat(1000) } });
+
+            await run();
+
+            // new_processingstages holds 2000 characters
+            expect(sentMessages(requests)[0].processingLog.length).toBeLessThan(1500);
+        });
+    });
+
+    describe('time limits', () => {
+        test.each([
+            ['language', 10], ['translation', 10], ['sentiment', 10], ['keyPhrases', 10], ['entities', 10], ['reply', 30]
+        ])('ends the %s request after %i seconds without an answer, and the feedback still arrives', async (service, seconds) => {
+            const requests = fakeServices({ language: GERMAN, [service]: { silent: true } });
+
+            await run();
+
+            expect(requests.find((request) => request.service === service).givenUpAfter).toBe(seconds * 1000);
+            expect(sentMessages(requests)).toHaveLength(1);
+        });
+
+        test('ends a send after 10 seconds without an answer', async () => {
+            const requests = fakeServices({ topic: { silent: true } });
+
+            await run().catch(() => { /* The run fails, so that the feedback is delivered again */ });
+
+            expect(requests.at(-1)).toMatchObject({ service: 'topic', givenUpAfter: 10000 });
+        });
+
+        test('gives no more time to an answer that arrives in small pieces', async () => {
+            const requests = fakeServices({ entities: { trickles: true } });
+
+            await run();
+
+            expect(requests.find(({ service }) => service === 'entities').givenUpAfter).toBe(10000);
+            expect(sentMessages(requests)[0].pipelineError).toBe('Cognitive API did not answer in time');
+        });
+
+        test('leaves a request alone that was answered', async () => {
+            const requests = fakeServices();
+
+            await run();
+
+            expect(requests.map(({ givenUpAfter }) => givenUpAfter)).toEqual(requests.map(() => undefined));
+        });
+    });
+
+    describe('when a step of the analysis fails', () => {
+        test('uses the word list as long as there is no sentiment', async () => {
+            const requests = fakeServices({ sentiment: { status: 503, body: 'down' } });
+
+            await run();
+
+            const [message] = sentMessages(requests);
+            expect(message).toMatchObject({ sentimentCategory: 'Neutral', priority: 'Medium', priorityValue: 100000001, pipelineError: 'Cognitive API returned 503: down' });
+            expect(stages(message)).toContain('Pipeline Failure: Failed');
+        });
+
+        test.each([['keyPhrases'], ['entities']])('keeps a sentiment that was already found when the %s request fails', async (service) => {
+            const requests = fakeServices({ [service]: { status: 503, body: 'down' } });
+
+            await run();
+
+            const [message] = sentMessages(requests);
+            expect(message).toMatchObject({ sentimentCategory: 'Negative', sentimentScore: 0.95, priority: 'Critical', priorityValue: 100000003, pipelineError: 'Cognitive API returned 503: down' });
+            expect(message).not.toHaveProperty('autoResponse');
+            expect(stages(message).slice(-2)).toEqual(['Sentiment Analysis: Success', 'Pipeline Failure: Failed']);
+        });
+    });
+
+    test.each([
+        ['is down', { status: 503, body: 'down' }],
+        ['does not answer in time', { silent: true }],
+        ['holds the text back', json({ choices: [{ finish_reason: 'content_filter', message: { role: 'assistant' } }] })]
+    ])('replies with the template when OpenAI %s', async (_, answer) => {
+        const requests = fakeServices({ reply: answer });
+
+        await run();
+
+        const [message] = sentMessages(requests);
+        expect(message.autoResponse).toMatch(/^Dear Test Customer,\n\nThank you for bringing this to our attention\./);
+        expect(message).toMatchObject({ sentimentCategory: 'Negative', priority: 'Critical' });
+        expect(message).not.toHaveProperty('pipelineError');
+    });
+});

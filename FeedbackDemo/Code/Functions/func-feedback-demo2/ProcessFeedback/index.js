@@ -1,16 +1,20 @@
 const https = require('https');
 const crypto = require('crypto');
 
+// Time limits for one request. A generated reply takes longer than the other answers.
+const API_TIMEOUT_MS = 10000;
+const OPENAI_TIMEOUT_MS = 30000;
+
 // TODO: add dead letter queue handling for failed messages
 
 module.exports = async function (context, mySbMsg) {
     context.log('Processing incoming feedback');
 
     const feedback = typeof mySbMsg === 'string' ? JSON.parse(mySbMsg) : mySbMsg;
-    context.log('Feedback ID:', feedback.feedbackId || 'N/A');
+    context.log('Feedback ID:', feedback.id || 'N/A');
 
     const processingLog = { startTime: new Date().toISOString(), stages: [] };
-    let enrichedFeedback = { ...feedback };
+    const enrichedFeedback = { ...feedback };
     let textToAnalyze = feedback.feedbackText;
 
     try {
@@ -24,8 +28,13 @@ module.exports = async function (context, mySbMsg) {
             const translationResult = await translateText(feedback.feedbackText, languageResult.language, context);
             enrichedFeedback.originalText = feedback.feedbackText;
             enrichedFeedback.translatedText = translationResult.translatedText;
-            textToAnalyze = translationResult.translatedText;
-            processingLog.stages.push({ stage: 2, name: 'Translation', status: 'Success', result: { from: languageResult.language, to: 'en', translated: true }, timestamp: new Date().toISOString() });
+            if (translationResult.error) {
+                // The analysis goes on with the original text.
+                processingLog.stages.push({ stage: 2, name: 'Translation', status: 'Failed', error: translationResult.error, timestamp: new Date().toISOString() });
+            } else {
+                textToAnalyze = translationResult.translatedText;
+                processingLog.stages.push({ stage: 2, name: 'Translation', status: 'Success', result: { from: languageResult.language, to: 'en', translated: true }, timestamp: new Date().toISOString() });
+            }
         } else {
             enrichedFeedback.originalText = feedback.feedbackText;
             enrichedFeedback.translatedText = null;
@@ -59,9 +68,11 @@ module.exports = async function (context, mySbMsg) {
         enrichedFeedback.sentimentCategoryValue = sentimentInfo.value;
         enrichedFeedback.priority = priority;
         enrichedFeedback.priorityValue = priorityValue;
-        enrichedFeedback.keyPhrases = sentimentResult.keyPhrases.join(', ');
         enrichedFeedback.aiConfidence = sentimentResult.confidenceScores;
         processingLog.stages.push({ stage: 3, name: 'Sentiment Analysis', status: 'Success', result: { sentiment: sentimentInfo.label, confidence: confidenceScore, priority: priority }, timestamp: new Date().toISOString() });
+
+        // After the sentiment is stored, so that it stays when this request fails
+        enrichedFeedback.keyPhrases = (await extractKeyPhrases(textToAnalyze, context)).join(', ');
 
         const entityResult = await extractEntities(textToAnalyze, context);
         enrichedFeedback.entities = JSON.stringify(entityResult.entities);
@@ -72,33 +83,32 @@ module.exports = async function (context, mySbMsg) {
         enrichedFeedback.autoResponse = autoResponse;
         processingLog.stages.push({ stage: 5, name: 'Auto-Response Generation', status: 'Success', result: { responseLength: autoResponse.length }, timestamp: new Date().toISOString() });
 
-        processingLog.endTime = new Date().toISOString();
-        processingLog.totalStages = 5;
-        processingLog.successfulStages = processingLog.stages.filter(s => s.status === 'Success').length;
-        enrichedFeedback.processingLog = JSON.stringify(processingLog);
-        enrichedFeedback.processedAt = new Date().toISOString();
-
-        context.log('Complete:', feedback.feedbackId || 'N/A', '|', enrichedFeedback.sentimentCategory, '|', enrichedFeedback.priority);
-        await sendToServiceBusTopic(enrichedFeedback, context);
-
     } catch (error) {
         context.log.error('Pipeline error:', error);
         processingLog.stages.push({ stage: 'Error', name: 'Pipeline Failure', status: 'Failed', error: error.message, timestamp: new Date().toISOString() });
 
-        const fallbackResult = basicSentiment(feedback.feedbackText);
-        enrichedFeedback = {
-            ...feedback,
-            sentimentScore: fallbackResult.score,
-            sentimentCategory: fallbackResult.category,
-            sentimentCategoryValue: fallbackResult.value,
-            priority: 'Medium',
-            priorityValue: 100000001,
-            processingLog: JSON.stringify(processingLog),
-            processedAt: new Date().toISOString(),
-            pipelineError: error.message
-        };
-        await sendToServiceBusTopic(enrichedFeedback, context);
+        enrichedFeedback.pipelineError = error.message;
+
+        // When a later step failed, the sentiment is already there and stays.
+        if (!enrichedFeedback.sentimentCategory) {
+            const fallbackResult = basicSentiment(feedback.feedbackText);
+            enrichedFeedback.sentimentScore = fallbackResult.score;
+            enrichedFeedback.sentimentCategory = fallbackResult.category;
+            enrichedFeedback.sentimentCategoryValue = fallbackResult.value;
+            enrichedFeedback.priority = 'Medium';
+            enrichedFeedback.priorityValue = 100000001;
+        }
     }
+
+    processingLog.endTime = new Date().toISOString();
+    processingLog.totalStages = 5;
+    processingLog.successfulStages = processingLog.stages.filter(s => s.status === 'Success').length;
+    enrichedFeedback.processingLog = JSON.stringify(processingLog);
+    enrichedFeedback.processedAt = new Date().toISOString();
+
+    // Outside the try block: when the send fails, the run fails, and Service Bus delivers the feedback again.
+    await sendToServiceBusTopic(enrichedFeedback, context);
+    context.log('Complete:', feedback.id || 'N/A', '|', enrichedFeedback.sentimentCategory, '|', enrichedFeedback.priority);
 };
 
 async function detectLanguage(text, context) {
@@ -129,7 +139,7 @@ async function translateText(text, fromLanguage, context) {
         return { translatedText: result[0].translations[0].text, from: fromLanguage, to: 'en' };
     } catch (error) {
         context.log.warn('Translation failed:', error.message);
-        return { translatedText: text, from: fromLanguage, to: fromLanguage, error: error.message };
+        return { translatedText: null, from: fromLanguage, to: 'en', error: error.message };
     }
 }
 
@@ -138,15 +148,18 @@ async function analyzeSentiment(text, context) {
     const apiKey = process.env.COGNITIVE_KEY;
     const requestBody = JSON.stringify({ documents: [{ id: '1', language: 'en', text: text }] });
 
-    const sentimentResult = await makeCognitiveRequest(`${endpoint}/text/analytics/v3.1/sentiment`, apiKey, requestBody, context);
-    const keyPhrasesResult = await makeCognitiveRequest(`${endpoint}/text/analytics/v3.1/keyPhrases`, apiKey, requestBody, context);
+    const result = await makeCognitiveRequest(`${endpoint}/text/analytics/v3.1/sentiment`, apiKey, requestBody, context);
+    const doc = result.documents[0];
+    return { sentiment: doc.sentiment, confidenceScores: doc.confidenceScores };
+}
 
-    const doc = sentimentResult.documents[0];
-    return {
-        sentiment: doc.sentiment,
-        confidenceScores: doc.confidenceScores,
-        keyPhrases: keyPhrasesResult.documents[0]?.keyPhrases || []
-    };
+async function extractKeyPhrases(text, context) {
+    const endpoint = process.env.COGNITIVE_ENDPOINT;
+    const apiKey = process.env.COGNITIVE_KEY;
+    const requestBody = JSON.stringify({ documents: [{ id: '1', language: 'en', text: text }] });
+
+    const result = await makeCognitiveRequest(`${endpoint}/text/analytics/v3.1/keyPhrases`, apiKey, requestBody, context);
+    return result.documents[0]?.keyPhrases || [];
 }
 
 async function extractEntities(text, context) {
@@ -207,7 +220,10 @@ Guidelines:
 
     try {
         const result = await makeOpenAIRequest(url, apiKey, requestBody, context);
-        return result.choices[0].message.content;
+        const reply = result.choices[0].message.content;
+        // The content filter can hold the text back
+        if (!reply) throw new Error('OpenAI API returned no text');
+        return reply;
     } catch (error) {
         context.log.warn('OpenAI failed:', error.message);
         return generateTemplateResponse(customerName, sentiment);
@@ -224,80 +240,45 @@ function generateTemplateResponse(customerName, sentiment) {
 }
 
 async function makeCognitiveRequest(url, apiKey, body, context) {
-    return new Promise((resolve, reject) => {
-        const urlObj = new URL(url);
-        const options = {
-            hostname: urlObj.hostname,
-            path: urlObj.pathname + urlObj.search,
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Ocp-Apim-Subscription-Key': apiKey }
-        };
-
-        const req = https.request(options, (res) => {
-            let data = '';
-            res.on('data', (chunk) => { data += chunk; });
-            res.on('end', () => {
-                if (res.statusCode >= 200 && res.statusCode < 300) {
-                    resolve(JSON.parse(data));
-                } else {
-                    reject(new Error(`Cognitive API returned ${res.statusCode}: ${data}`));
-                }
-            });
-        });
-        req.on('error', reject);
-        req.write(body);
-        req.end();
-    });
+    return JSON.parse(await post('Cognitive API', url, { 'Ocp-Apim-Subscription-Key': apiKey }, body));
 }
 
 async function makeTranslatorRequest(url, apiKey, body, region, context) {
-    return new Promise((resolve, reject) => {
-        const urlObj = new URL(url);
-        const options = {
-            hostname: urlObj.hostname,
-            path: urlObj.pathname + urlObj.search,
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Ocp-Apim-Subscription-Key': apiKey, 'Ocp-Apim-Subscription-Region': region }
-        };
-
-        const req = https.request(options, (res) => {
-            let data = '';
-            res.on('data', (chunk) => { data += chunk; });
-            res.on('end', () => {
-                if (res.statusCode >= 200 && res.statusCode < 300) {
-                    resolve(JSON.parse(data));
-                } else {
-                    reject(new Error(`Translator API returned ${res.statusCode}: ${data}`));
-                }
-            });
-        });
-        req.on('error', reject);
-        req.write(body);
-        req.end();
-    });
+    return JSON.parse(await post('Translator API', url, { 'Ocp-Apim-Subscription-Key': apiKey, 'Ocp-Apim-Subscription-Region': region }, body));
 }
 
 async function makeOpenAIRequest(url, apiKey, body, context) {
+    return JSON.parse(await post('OpenAI API', url, { 'api-key': apiKey }, body, OPENAI_TIMEOUT_MS));
+}
+
+// Resolves with the body of a 2xx answer. Any other answer, a broken connection and a timeout reject.
+function post(service, url, headers, body, timeout = API_TIMEOUT_MS) {
     return new Promise((resolve, reject) => {
         const urlObj = new URL(url);
         const options = {
             hostname: urlObj.hostname,
             path: urlObj.pathname + urlObj.search,
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'api-key': apiKey }
+            headers: { 'Content-Type': 'application/json', ...headers }
         };
 
         const req = https.request(options, (res) => {
             let data = '';
+            res.on('error', reject);
             res.on('data', (chunk) => { data += chunk; });
             res.on('end', () => {
                 if (res.statusCode >= 200 && res.statusCode < 300) {
-                    resolve(JSON.parse(data));
+                    resolve(data);
                 } else {
-                    reject(new Error(`OpenAI API returned ${res.statusCode}: ${data}`));
+                    // The start is enough. The message also goes into the processing log, which has little room.
+                    reject(new Error(`${service} returned ${res.statusCode}: ${data.slice(0, 200)}`));
                 }
             });
         });
+
+        // Covers the whole request. The timeout option of https.request starts again with every part of the answer.
+        const timer = setTimeout(() => { req.destroy(); reject(new Error(`${service} did not answer in time`)); }, timeout);
+        req.on('close', () => clearTimeout(timer));
         req.on('error', reject);
         req.write(body);
         req.end();
@@ -309,42 +290,18 @@ async function sendToServiceBusTopic(enrichedFeedback, context) {
     const namespace = 'sb-feedback-demo';
     const topicName = 'feedback-analyzed';
     const keyName = 'RootManageSharedAccessKey';
-    const key = getServiceBusKey();
-
-    const sasToken = createSasToken(`https://${namespace}.servicebus.windows.net/${topicName}`, keyName, key);
+    const topicUrl = `https://${namespace}.servicebus.windows.net/${topicName}`;
     const messageBody = JSON.stringify(enrichedFeedback);
 
-    const options = {
-        hostname: `${namespace}.servicebus.windows.net`,
-        path: `/${topicName}/messages`,
-        method: 'POST',
-        headers: {
-            'Authorization': sasToken,
-            'Content-Type': 'application/json',
-            'Content-Length': Buffer.byteLength(messageBody),
-            'BrokerProperties': JSON.stringify({ 'Label': enrichedFeedback.sentimentCategory }),
-            'sentimentCategory': enrichedFeedback.sentimentCategory,
-            'priority': enrichedFeedback.priority
-        }
-    };
-
-    return new Promise((resolve, reject) => {
-        const req = https.request(options, (res) => {
-            let data = '';
-            res.on('data', chunk => data += chunk);
-            res.on('end', () => {
-                if (res.statusCode === 201 || res.statusCode === 200) {
-                    context.log('Sent to topic');
-                    resolve();
-                } else {
-                    reject(new Error(`Failed to send: ${res.statusCode} ${data}`));
-                }
-            });
-        });
-        req.on('error', reject);
-        req.write(messageBody);
-        req.end();
-    });
+    await post('Service Bus', `${topicUrl}/messages`, {
+        'Authorization': createSasToken(topicUrl, keyName, getServiceBusKey()),
+        'Content-Length': Buffer.byteLength(messageBody),
+        // The same id on every attempt, so that a topic with duplicate detection drops a repeated message
+        'BrokerProperties': JSON.stringify({ 'MessageId': enrichedFeedback.id, 'Label': enrichedFeedback.sentimentCategory }),
+        'sentimentCategory': enrichedFeedback.sentimentCategory,
+        'priority': enrichedFeedback.priority
+    }, messageBody);
+    context.log('Sent to topic');
 }
 
 function getServiceBusKey() {
