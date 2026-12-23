@@ -3,28 +3,39 @@
 
 Claims processing with fraud scoring, geocoding, and weather lookup.
 
-## Plugins (C# .NET 4.6.2)
+## Plugins (C# .NET Framework 4.8)
 
-| Plugin | Trigger |
-|--------|---------|
-| ClaimGeocoder | Create/Update on Claim |
-| ClaimWeather | Create/Update on Claim |
+| Plugin | Trigger | Filtering columns on Update | Columns of the pre-image on Update |
+|--------|---------|-----------------------------|------------------------------------|
+| ClaimGeocoder | Create/Update on Claim | `new_incidentlocation` | `new_incidentlocation`, `new_incidentlatitude`, `new_incidentlongitude` |
+| ClaimWeather | Create/Update on Claim | `new_incidentlatitude`, `new_incidentlongitude`, `new_incidentdate` | `new_incidentlatitude`, `new_incidentlongitude`, `new_incidentdate`, `new_weatherconditions` |
 
 Async to avoid ~1-2s API latency blocking saves.
 
-**Registration:** `new_claim`, Post-Operation, Asynchronous
+**Registration:** `new_claim`, Post-Operation, Asynchronous. Each Update step needs a pre-image with the name and entity alias `PreImage`. .NET Framework 4.8 plugins need Dataverse build 9.2.26092 or later (Message Center post MC1515315).
 
-**Known issue:** Weather API returns UTC dates; display may show previous day for late-evening incidents.
+**No result:** When a location or date is replaced and the lookup finds nothing or fails, the old coordinates or weather are cleared, because they belong to the old location or date. The pre-image shows which values are old, so without it they stay. New values entered in the same save or later are kept. Weather on a claim that had no coordinates or no incident date never counts as old, so it is kept too. When the location is emptied, the coordinates are always cleared.
+
+**Failures:** A temporary failure (no answer within 15 seconds, HTTP 408, 429 or 5xx) asks Dataverse to run the job again. Any other failure ends the system job as failed. The message names the URL or key when they are the reason, otherwise the plugin trace has the detail.
+
+**Known limits:**
+- Dataverse gives plugins the incident date and time in UTC, and the weather is looked up for that UTC day. For incidents early in the morning east of Greenwich, or late in the evening west of it, this is not the local day. Changing the behavior of `new_incidentdate` to Time Zone Independent solves it for dates entered afterwards, except that a claim entered before its day has begun in UTC gets no weather, because the plugin takes that date for a future one. Dataverse allows that change only once per column, and does not convert the dates already stored.
+- Weather entered before the geocoder has replaced or cleared the old coordinates counts as old, also when it was entered together with the new location. It is cleared when no weather is found.
+- When a location or date is changed and then changed back, coordinates or weather typed for it are lost if its lookup finds nothing or fails.
+- An update that sends the location, coordinates or date again, even unchanged, starts a new lookup, and its result replaces values that were corrected by hand.
+- A save that lands between a job's last read of the claim and its write can leave old values standing or overwrite values just typed.
 
 ## Azure Functions (Node.js)
 
 | Function | Endpoint |
 |----------|----------|
-| FraudDetection | POST /api/frauddetection |
+| FraudDetection | POST /api/fraud/detect |
 | GeocodeLocation | POST /api/geocodelocation |
 | WeatherLookup | POST /api/weatherlookup |
 
-Fraud score computed from amount, day-of-week, and description length.
+Fraud score computed from claim type, amount, day of the week, reporting delay, location, and description.
+
+GeocodeLocation and WeatherLookup answer with `success: false` and HTTP 200 when there is no result, and with an HTTP error when they fail. The plugins rely on this difference, so publish the functions before the plugins.
 
 ## PCF Control (TypeScript/React)
 
@@ -35,16 +46,20 @@ Fraud score computed from amount, day-of-week, and description length.
 | riskScore | Whole Number |
 | showLabel | Boolean |
 | showTicks | Boolean |
+| showHeader | Boolean |
 | enableAnimation | Boolean |
 | enablePulse | Boolean |
+| barHeight | Whole Number |
 
 ## Web Resources
 
-| Resource | Type |
-|----------|------|
-| new_ClaimFormScripts.js | JavaScript |
-| new_ClaimLocationMap.html | HTML (Azure Maps) |
-| new_policy_form.js | JavaScript |
+| File | Name in Dataverse | Type |
+|------|-------------------|------|
+| new_ClaimFormScripts.js | new_ClaimFormScripts | JavaScript |
+| new_ClaimLocationMap.html | new_new_ClaimLocationMap | HTML (Azure Maps) |
+| scripts/new_policy_form.js | new_polic_form | JavaScript |
+
+Setup, upload script and tests: [Code/WebResources](./Code/WebResources/README.md)
 
 ## Configuration
 
@@ -56,25 +71,35 @@ Environment Variables in Dataverse:
 | `new_geocodeapikey` | Geocoding function key |
 | `new_weatherapiurl` | Weather function URL |
 | `new_weatherapikey` | Weather function key |
-| `new_azuremapskey` | Azure Maps key |
+| `new_FraudDetectionApiUrl` | Fraud detection function URL (intake flow) |
+| `new_frauddetectionapikey` | Fraud detection function key (intake flow) |
+| `new_azuremapskey` | Azure Maps key for the map on the claim form |
 
-Plugins skip processing if environment variables are not configured.
+Plugins and scripts use the current value, or the default value when there is no current one, so set the current values to your own functions before you register the plugins. When a URL or key is missing, a lookup that is due is skipped and the claim keeps its values. Function URLs must start with `https://`.
+
+GeocodeLocation reads its own Azure Maps key from the application setting `AZURE_MAPS_KEY` of the function app. Publishing does not upload it from `local.settings.json`.
 
 ## Deployment
 
+Run these in this folder:
+
 ```bash
 # Functions
-cd Code/AzureFunctions && func azure functionapp publish <name>
+(cd Code/AzureFunctions && npm install --omit=dev && func azure functionapp publish <name>)
 
-# Plugins
-cd Code/Plugins/ClaimGeocoder && dotnet build -c Release
+# Plugins: build, then update the registered assemblies with the Plug-in Registration Tool
+(cd Code/Plugins && dotnet build ClaimGeocoder -c Release && dotnet build ClaimWeather -c Release)
 
-# PCF
-cd Code/PCF/FraudRiskBar && npm install && npm run build && pac pcf push
+# PCF: build the control, copy it into its solution, and pack that
+(cd Code/PCF/FraudRiskBar && npm install && dotnet build FraudRiskBar.pcfproj -c Release &&
+  cp out/controls/FraudRiskBar/* Solutions/src/Controls/ApexInsurance.FraudRiskBar/ &&
+  dotnet build Solutions -c Release)
 
 # Portal
 pac paportal upload --path Portal
 ```
+
+Import the packed control (`Code/PCF/FraudRiskBar/Solutions/bin/Release/Solutions.zip`) before the claims solution, which depends on it. A Release build packs a managed solution, a Debug build an unmanaged one. The claims solution is older than the code in this folder, so update the plugins and web resources after importing it.
 
 ## Documentation
 

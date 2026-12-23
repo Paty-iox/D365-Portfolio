@@ -18,7 +18,7 @@ Claims processing with fraud scoring, geocoding, and weather lookup.
 
 | Component | Technology |
 |-----------|------------|
-| Plugins | C# .NET 4.6.2 |
+| Plugins | C# .NET Framework 4.8 |
 | PCF Control | React/TypeScript |
 | Azure Functions | Node.js |
 | Portal | Power Pages |
@@ -46,9 +46,9 @@ Vendor risk management with multi-factor scoring, compliance tracking, and ERP i
 
 | Component | Technology |
 |-----------|------------|
-| Plugins | C# .NET 4.6.2 |
+| Plugins | C# .NET Framework 4.8 |
 | Azure Functions | .NET 8 Isolated (OData v4) |
-| Cloud Flows | Power Automate (4 flows, 3 Copilot skills) |
+| Cloud Flows | Power Automate (6 flows, 4 of them for Copilot) |
 | Desktop Flow | Power Automate Desktop (RPA) |
 | UI | Model-driven App, Canvas App |
 | Infrastructure | Azure SQL, ARM Template |
@@ -92,6 +92,7 @@ D365-Portfolio/
 ├── ContosoDemo/
 │   ├── Code/
 │   │   ├── Contoso.VendorRisk.Plugins/
+│   │   ├── Contoso.VendorRisk.Plugins.Tests/
 │   │   └── ContosoErpODataApi/
 │   ├── Documentation/
 │   ├── Infrastructure/
@@ -121,7 +122,7 @@ D365-Portfolio/
 
 **AI/ML:** LangChain, ChromaDB, FlashRank, OpenAI API, Ollama
 
-**Dev:** C# .NET 4.6.2, .NET 8 Isolated, TypeScript/React, JavaScript, Python, OData v4, pac CLI
+**Dev:** C# .NET Framework 4.8, .NET 8 Isolated, TypeScript/React, JavaScript, Python, OData v4, pac CLI
 
 ## Author
 
