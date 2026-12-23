@@ -26,6 +26,9 @@ jobs:
       - name: Run ClaimWeather tests
         run: dotnet test ApexClaims/Code/Plugins/ClaimWeather.Tests -- RunConfiguration.TreatNoTestsAsError=true
 
+      - name: Run ClaimPortalRules tests
+        run: dotnet test ApexClaims/Code/Plugins/ClaimPortalRules.Tests -- RunConfiguration.TreatNoTestsAsError=true
+
       - name: Run Contoso.VendorRisk.Plugins tests
         run: dotnet test ContosoDemo/Code/Contoso.VendorRisk.Plugins.Tests -- RunConfiguration.TreatNoTestsAsError=true
 
