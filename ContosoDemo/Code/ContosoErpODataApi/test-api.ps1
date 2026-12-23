@@ -2,17 +2,26 @@
 #
 # Usage:
 #   ./test-api.ps1 -BaseUrl https://<function-app-name>.azurewebsites.net
+#
+# The script asks for the function key, so that the key does not stay in the command history
 param(
+    # Plain HTTP only for this computer, because the request contains the key
     [Parameter(Mandatory = $true)]
-    [string]$BaseUrl
+    [ValidatePattern('^(https://|http://localhost[:/])')]
+    [string]$BaseUrl,
+
+    [Parameter(Mandatory = $true)]
+    [securestring]$FunctionKey
 )
 
 try {
-    $response = Invoke-WebRequest -Uri "$($BaseUrl.TrimEnd('/'))/api/odata/VendorMaster" -UseBasicParsing
+    # The header needs the key as plain text. A redirect would pass it on to another site
+    $headers = @{ 'x-functions-key' = (New-Object System.Net.NetworkCredential('', $FunctionKey)).Password }
+    $response = Invoke-WebRequest -Uri "$($BaseUrl.TrimEnd('/'))/api/odata/VendorMaster" -Headers $headers -MaximumRedirection 0 -UseBasicParsing
     Write-Host "Status: $($response.StatusCode)"
     Write-Host $response.Content
 
-    # A sign-in page also comes with status 200
+    # A page of another site can also come with status 200
     if ($null -eq ($response.Content | ConvertFrom-Json).value) {
         throw "The answer is not a list of vendors"
     }
