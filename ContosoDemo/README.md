@@ -86,7 +86,7 @@ The second command asks for the names of the resources, the Microsoft Entra admi
 1. In the Azure portal, open the query editor of the database and run `Code/ContosoErpODataApi/create-vendor-table.sql`. The table is empty at first. It needs one row for each vendor, with the vendor number from Dataverse.
 2. Run `Code/ContosoErpODataApi/setup-sql-access.ps1`. The function app signs in to the database with its own identity, and the script gives this identity read access. It looks the identity up in Microsoft Entra ID, which members of the tenant can do by default and guests cannot. Run it again if it could not connect because the database was paused, and whenever the function app was deleted and created again, because the app then has a new identity.
 
-In an existing resource group, first run the second command with `what-if` instead of `create`. It shows what a deployment would change, without changing anything. Every resource in the template gets exactly the settings of the template, so what was changed by hand is usually lost. Resources that are not in the template stay, such as old firewall rules of the database server. Also note:
+In an existing resource group, first run the second command with `what-if` instead of `create`. It shows what a deployment would change, without changing anything. Every resource in the template gets exactly the settings of the template, so what was changed by hand is usually lost. That includes security rules, peerings and unused subnets that were added to the demo network. An added subnet that is in use stops the deployment. Other resources that are not in the template stay, such as old firewall rules of the database server. Also note:
 - Prepare an existing database server before the deployment. Whatever still signs in with an SQL login then loses its access. The server needs the administrator from the parameters, and SQL logins have to be off:
 
   ```bash
@@ -94,7 +94,7 @@ In an existing resource group, first run the second command with `what-if` inste
   az sql server ad-only-auth enable --resource-group <resource-group> --name <server-name>
   ```
 
-- All settings of the function app are replaced, so publish the functions afterwards. If the app already has an identity, run the access script before the deployment too, as the administrator of the database server and from an address that its firewall already allows.
+- All settings of the function app are replaced, so publish the functions afterwards. A deployment that fails at another resource can already have replaced them, so publish in that case too. If the app already has an identity, run the access script before the deployment too, as the administrator of the database server and from an address that its firewall already allows.
 - Application Insights writes to the workspace of the template from then on. Older data stays in the previous one.
 - A demo machine of another size is resized and restarted. The deployment fails if that size has a temporary disk, as `Standard_D2s_v3` does, or if the machine has another image. Enter the password that the machine already has.
 
