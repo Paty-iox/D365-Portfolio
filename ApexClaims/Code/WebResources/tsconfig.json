@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "strict": true,
+    "noEmit": true,
+    "target": "ES2017",
+    "lib": ["ES2017", "DOM"],
+    "types": ["xrm"]
+  },
+  "include": ["*.js", "scripts/*.js"],
+  "exclude": ["eslint.config.js"]
+}

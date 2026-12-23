@@ -1,6 +1,7 @@
 var ApexInsurance = window.ApexInsurance || {};
 
-// TODO: debounce map updates on rapid field changes
+/** @typedef {Window & { claimLocation?: object, showClaimLocation?: () => void }} MapWindow */
+
 ApexInsurance.ClaimForm = (function () {
     "use strict";
 
@@ -8,146 +9,95 @@ ApexInsurance.ClaimForm = (function () {
     var FIELD_INCIDENT_LATITUDE = "new_incidentlatitude";
     var FIELD_INCIDENT_LONGITUDE = "new_incidentlongitude";
     var WEB_RESOURCE_NAME = "WebResource_ClaimLocationMap";
-    var ENV_VAR_AZURE_MAPS_KEY = "new_azuremapskey";
-    var cachedAzureMapsKey = null;
+    var MAP_NOTIFICATION = "claim_map";
 
-    function getAzureMapsKey(formContext) {
-        return new Promise(function (resolve) {
-            if (cachedAzureMapsKey) {
-                resolve(cachedAzureMapsKey);
-                return;
-            }
+    /**
+     * The location of each open claim as the map shows it.
+     * @type {Record<string, { latitude: any, longitude: any, address: any }>}
+     */
+    var shownLocations = {};
 
-            try {
-                Xrm.WebApi.retrieveMultipleRecords(
-                    "environmentvariablevalue",
-                    "?$select=value&$expand=EnvironmentVariableDefinitionId($select=schemaname)&$filter=EnvironmentVariableDefinitionId/schemaname eq '" + ENV_VAR_AZURE_MAPS_KEY + "' and statecode eq 0"
-                ).then(
-                    function (result) {
-                        if (result.entities && result.entities.length > 0) {
-                            cachedAzureMapsKey = result.entities[0].value;
-                            resolve(cachedAzureMapsKey);
-                        } else {
-                            // Key not configured - check environment variable
-                            console.warn("Azure Maps key not set: " + ENV_VAR_AZURE_MAPS_KEY);
-                            resolve(null);
-                        }
-                    },
-                    function (error) {
-                        console.error("Error retrieving Azure Maps key: " + error.message);
-                        resolve(null);
-                    }
-                );
-            } catch (error) {
-                console.error("getAzureMapsKey error: " + error.message);
-                resolve(null);
-            }
+    /**
+     * @param {Xrm.FormContext} formContext
+     * @param {string} columnName
+     */
+    function getValue(formContext, columnName) {
+        var attribute = formContext.getAttribute(columnName);
+        return attribute ? attribute.getValue() : null;
+    }
+
+    /**
+     * @param {Xrm.FormContext} formContext
+     * @param {string} columnName
+     */
+    function isUnsaved(formContext, columnName) {
+        var attribute = formContext.getAttribute(columnName);
+        return !!attribute && attribute.getIsDirty();
+    }
+
+    /** @param {Xrm.FormContext} formContext */
+    function getLocation(formContext) {
+        var claimId = formContext.data.entity.getId();
+        var shown = shownLocations[claimId];
+        var location = {
+            latitude: getValue(formContext, FIELD_INCIDENT_LATITUDE),
+            longitude: getValue(formContext, FIELD_INCIDENT_LONGITUDE),
+            address: getValue(formContext, FIELD_INCIDENT_LOCATION)
+        };
+
+        // After a change of address, the old coordinates stay on the form until the plugin has replaced them.
+        // Coordinates that the user has just typed belong to the address that is on the form now.
+        var areTyped = isUnsaved(formContext, FIELD_INCIDENT_LATITUDE) || isUnsaved(formContext, FIELD_INCIDENT_LONGITUDE);
+        if (!areTyped && shown && shown.latitude !== null && shown.latitude === location.latitude && shown.longitude === location.longitude) return shown;
+
+        shownLocations[claimId] = location;
+        return location;
+    }
+
+    /** @param {Xrm.Events.EventContext} executionContext */
+    function showMap(executionContext) {
+        var formContext = executionContext.getFormContext();
+        // Read before the wait: the form context is only reliable during the event.
+        var location = getLocation(formContext);
+        /** @type {Xrm.Controls.IframeControl | null} */
+        var mapControl = formContext.getControl(WEB_RESOURCE_NAME);
+
+        // The form can remove the map while its tab is closed.
+        if (!mapControl || mapControl.getParent().getParent().getDisplayState() !== "expanded") return;
+
+        mapControl.getContentWindow().then(function (/** @type {MapWindow} */ mapWindow) {
+            // The page picks this up when it starts, in case it is still loading.
+            mapWindow.claimLocation = location;
+            if (mapWindow.showClaimLocation) mapWindow.showClaimLocation();
+            formContext.ui.clearFormNotification(MAP_NOTIFICATION);
+        }).catch(function () {
+            formContext.ui.setFormNotification("The map could not be shown. Refresh the page to try again.", "WARNING", MAP_NOTIFICATION);
         });
-    }
-
-    function getDynamicsOrigin() {
-        try {
-            var clientUrl = Xrm.Utility.getGlobalContext().getClientUrl();
-            var url = new URL(clientUrl);
-            return url.origin;
-        } catch (e) {
-            return window.location.origin;
-        }
-    }
-
-    function sendMapKey(formContext) {
-        getAzureMapsKey(formContext).then(function (key) {
-            var webResourceControl = formContext.getControl(WEB_RESOURCE_NAME);
-            if (!webResourceControl) return;
-
-            var iframe = webResourceControl.getObject();
-            if (iframe && iframe.contentWindow) {
-                iframe.contentWindow.postMessage({ type: "initMapKey", key: key }, getDynamicsOrigin());
-            }
-        });
-    }
-
-    function updateMapWebResource(formContext) {
-        try {
-            var lat = formContext.getAttribute(FIELD_INCIDENT_LATITUDE);
-            var lon = formContext.getAttribute(FIELD_INCIDENT_LONGITUDE);
-            var location = formContext.getAttribute(FIELD_INCIDENT_LOCATION);
-
-            var latValue = lat ? lat.getValue() : null;
-            var lonValue = lon ? lon.getValue() : null;
-            var locationValue = location ? location.getValue() : "";
-
-            var webResourceControl = formContext.getControl(WEB_RESOURCE_NAME);
-            if (!webResourceControl) return;
-
-            var baseUrl = Xrm.Utility.getGlobalContext().getClientUrl() + "/WebResources/new_new_ClaimLocationMap";
-            var params = [];
-
-            if (latValue !== null && latValue !== undefined && !isNaN(latValue)) params.push("lat=" + encodeURIComponent(latValue));
-            if (lonValue !== null && lonValue !== undefined && !isNaN(lonValue)) params.push("lon=" + encodeURIComponent(lonValue));
-            if (locationValue) params.push("location=" + encodeURIComponent(locationValue));
-
-            webResourceControl.setSrc(params.length > 0 ? baseUrl + "?" + params.join("&") : baseUrl);
-            setTimeout(function () { sendMapKey(formContext); }, 500);
-        } catch (error) {
-            console.error("updateMapWebResource error: " + error.message);
-        }
-    }
-
-    function sendMessageToMap(formContext) {
-        try {
-            var lat = formContext.getAttribute(FIELD_INCIDENT_LATITUDE);
-            var lon = formContext.getAttribute(FIELD_INCIDENT_LONGITUDE);
-            var location = formContext.getAttribute(FIELD_INCIDENT_LOCATION);
-
-            var webResourceControl = formContext.getControl(WEB_RESOURCE_NAME);
-            if (!webResourceControl) return;
-
-            var iframe = webResourceControl.getObject();
-            if (iframe && iframe.contentWindow) {
-                iframe.contentWindow.postMessage({
-                    type: "updateLocation",
-                    lat: lat ? lat.getValue() : null,
-                    lon: lon ? lon.getValue() : null,
-                    location: location ? location.getValue() : ""
-                }, getDynamicsOrigin());
-            }
-        } catch (error) {
-            console.error("sendMessageToMap error: " + error.message);
-        }
     }
 
     return {
+        /** @param {Xrm.Events.EventContext} executionContext */
         onLoad: function (executionContext) {
-            try {
-                updateMapWebResource(executionContext.getFormContext());
-            } catch (error) {
-                console.error("onLoad error: " + error.message);
+            var formContext = executionContext.getFormContext();
+            delete shownLocations[formContext.data.entity.getId()];
+            showMap(executionContext);
+
+            // The message on the map depends on the address too.
+            var locationAttribute = formContext.getAttribute(FIELD_INCIDENT_LOCATION);
+            if (locationAttribute) {
+                locationAttribute.removeOnChange(showMap);
+                locationAttribute.addOnChange(showMap);
             }
+
+            var mapControl = formContext.getControl(WEB_RESOURCE_NAME);
+            if (!mapControl) return;
+
+            // The form can rebuild the map when the user comes back to its tab.
+            var tab = mapControl.getParent().getParent();
+            tab.removeTabStateChange(showMap);
+            tab.addTabStateChange(showMap);
         },
 
-        onCoordinatesChange: function (executionContext) {
-            try {
-                sendMessageToMap(executionContext.getFormContext());
-            } catch (error) {
-                console.error("onCoordinatesChange error: " + error.message);
-            }
-        },
-
-        onLocationChange: function (executionContext) {
-            try {
-                sendMessageToMap(executionContext.getFormContext());
-            } catch (error) {
-                console.error("onLocationChange error: " + error.message);
-            }
-        },
-
-        refreshMap: function (formContext) {
-            try {
-                if (formContext && formContext.data) updateMapWebResource(formContext);
-            } catch (error) {
-                console.error("refreshMap error: " + error.message);
-            }
-        }
+        onCoordinatesChange: showMap
     };
 })();
