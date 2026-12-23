@@ -103,7 +103,7 @@ Run these in this folder:
 pac paportal upload --path Portal
 ```
 
-Import the packed control (`Code/PCF/FraudRiskBar/Solutions/bin/Release/Solutions.zip`) before the claims solution, which depends on it. A Release build packs a managed solution, a Debug build an unmanaged one. The claims solution is older than the code in this folder, so update the plugins and web resources after importing it.
+Import the packed control (`Code/PCF/FraudRiskBar/Solutions/bin/Release/Solutions.zip`) before the claims solution, which depends on it. A Release build packs a managed solution, a Debug build an unmanaged one. The claims solution contains no plugins, so register them as described above. Its web resources are older than the code in this folder, so update them after importing it.
 
 ## Documentation
 

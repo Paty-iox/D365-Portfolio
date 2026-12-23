@@ -24,7 +24,7 @@ Risk scoring uses configurable weights/thresholds from contoso_apiconfig. Virtua
 
 **Settings:** Missing settings use the built-in defaults. Two active API Config records of one type, or a record with settings that cannot be read or used, stop the call with a message that names the problem.
 
-**Failed lookups:** When a virtual table cannot be read, both APIs stop with a message that asks to try again, because a plugin must not carry on after a failed Dataverse call. The FDD (BCC-FD07) describes failed checks per vendor instead. The risk score answers with HTTP 503, so a cloud flow with the default retry policy repeats the call by itself.
+**Failed lookups:** When a virtual table cannot be read, both APIs stop with a message that asks to try again, because a plugin must not carry on after a failed Dataverse call. The FDD (BCC-FD07) describes failed checks per vendor instead. The risk score answers with HTTP 503, so a cloud flow with the default retry policy repeats the call by itself. The bulk check does not, because its Copilot flow has to answer the agent within 100 seconds.
 
 **Outputs:** The code also sets `ConfigSource` and `ConfigWarning` (both APIs) and `RequestedCount`, `ProcessedCount`, `FailFastTriggered` and `SkippedVendorIds` (bulk check). Solution 1.0.0.4 has no response properties for these, so callers do not receive them yet.
 
