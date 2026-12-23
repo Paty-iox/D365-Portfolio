@@ -51,10 +51,12 @@ IF EXISTS (SELECT 1 FROM sys.database_principals
     [void]$command.ExecuteNonQuery()
     $command.Parameters.Clear()
 
-    # Create user for managed identity. It can exist without the role, so the role is granted every time
+    # Create user for managed identity by its application id, because names in Microsoft Entra ID are not unique.
+    # The user can exist without the role, so the role is granted every time
+    $sid = "0x" + [System.BitConverter]::ToString(([guid]$applicationId).ToByteArray()).Replace("-", "")
     $command.CommandText = @"
 IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = '${FunctionAppName}')
-    CREATE USER [${FunctionAppName}] FROM EXTERNAL PROVIDER;
+    CREATE USER [${FunctionAppName}] WITH SID = ${sid}, TYPE = E;
 
 ALTER ROLE db_datareader ADD MEMBER [${FunctionAppName}];
 "@
