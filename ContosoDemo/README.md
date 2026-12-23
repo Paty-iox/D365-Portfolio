@@ -45,6 +45,8 @@ Risk scoring uses configurable weights/thresholds from contoso_apiconfig. Virtua
 | GetComplianceById | HTTP (OData) |
 | GetMetadata | HTTP (OData $metadata) |
 
+**Access:** Every request needs a function key in the header `x-functions-key` and is answered with 401 without one. For the two virtual tables, their data source in Dataverse adds it.
+
 **Filters:** `$filter` works on every column of both tables, with `and`, `or`, `not`, brackets, `eq`, `ne`, `gt`, `ge`, `lt`, `le`, `in`, `contains`, `startswith` and `endswith`. Ids only work with `eq`, `ne` and `in`. As in Dataverse, capitals in the text make no difference. A filter that cannot be read, or that asks for more than this, is answered with 400 and the reason. An id in a form that this API never gives out finds no row.
 
 **Number of rows:** 100 when the request has no `$top`, and never more than 1000. `$skip` and `$count` work as well, `$select` and `$orderby` are ignored.
@@ -65,10 +67,18 @@ Risk scoring uses configurable weights/thresholds from contoso_apiconfig. Virtua
 | Setting | Purpose |
 |---------|---------|
 | SqlConnectionString | Azure SQL connection for OData API |
+| Data source `Contoso ERP OData` in Dataverse | Address and function key of the OData API, for both virtual tables |
 | contoso_apiconfig (type=100000000) | Risk scoring weights/thresholds |
 | contoso_apiconfig (type=100000001) | Bulk compliance settings |
 
 ## Deployment
+
+Solution file: `Solutions/ContosoVendorDemo_1_0_0_4.zip`. It contains plugin version 1.0.0.0, so import it first, and update the assembly after every import. It also contains the data source, but no key, so check the address and the key after every import.
+
+**Function key:** Enter it in Dataverse before you publish the functions, because both virtual tables stop answering without it:
+1. In the function app, create a host key under App keys. It works for all five functions.
+2. In Dataverse, open the data source `Contoso ERP OData` under Advanced settings > Administration > Virtual Entity Data Sources. The URL is `https://<function-app-name>.azurewebsites.net/api/odata/`.
+3. Add a request parameter of the type Header, with the name `x-functions-key` and the key as its value.
 
 Run these in this folder:
 
@@ -81,9 +91,7 @@ Run these in this folder:
   pac plugin push --pluginId <assembly-id> --pluginFile bin/Release/net48/Contoso.VendorRisk.Plugins.dll --type Assembly)
 ```
 
-After an update, calculate one risk score and run one bulk check for two vendors, to see that both settings records are accepted and both virtual tables answer.
-
-Solution file: `Solutions/ContosoVendorDemo_1_0_0_4.zip`. It contains plugin version 1.0.0.0, so import it first, and update the assembly after every import.
+After an update, run `Code/ContosoErpODataApi/test-api.ps1`, which asks for the function key and reads the vendors. Then calculate one risk score and run one bulk check for two vendors, to see that both settings records are accepted and both virtual tables answer.
 
 ## Documentation
 

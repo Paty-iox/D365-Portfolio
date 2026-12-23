@@ -48,7 +48,7 @@ public class ODataFunctions
     // GET /api/odata/$metadata
     [Function("GetMetadata")]
     public async Task<HttpResponseData> GetMetadata(
-        [HttpTrigger(AuthorizationLevel.Anonymous, "get", Route = "odata/$metadata")] HttpRequestData req)
+        [HttpTrigger(AuthorizationLevel.Function, "get", Route = "odata/$metadata")] HttpRequestData req)
     {
         _logger.LogInformation("OData $metadata requested");
 
@@ -64,7 +64,7 @@ public class ODataFunctions
     // GET /api/odata/VendorMaster
     [Function("GetVendors")]
     public async Task<HttpResponseData> GetVendors(
-        [HttpTrigger(AuthorizationLevel.Anonymous, "get", Route = "odata/VendorMaster")] HttpRequestData req)
+        [HttpTrigger(AuthorizationLevel.Function, "get", Route = "odata/VendorMaster")] HttpRequestData req)
     {
         _logger.LogInformation("OData VendorMaster collection requested");
 
@@ -180,7 +180,7 @@ public class ODataFunctions
     // GET /api/odata/VendorMaster({id})
     [Function("GetVendorById")]
     public async Task<HttpResponseData> GetVendorById(
-        [HttpTrigger(AuthorizationLevel.Anonymous, "get", Route = "odata/VendorMaster({id})")] HttpRequestData req,
+        [HttpTrigger(AuthorizationLevel.Function, "get", Route = "odata/VendorMaster({id})")] HttpRequestData req,
         string id)
     {
         _logger.LogInformation("OData VendorMaster({Id}) requested", id);
@@ -237,7 +237,7 @@ public class ODataFunctions
     // GET /api/odata/ComplianceRegistry
     [Function("GetComplianceRecords")]
     public async Task<HttpResponseData> GetComplianceRecords(
-        [HttpTrigger(AuthorizationLevel.Anonymous, "get", Route = "odata/ComplianceRegistry")] HttpRequestData req)
+        [HttpTrigger(AuthorizationLevel.Function, "get", Route = "odata/ComplianceRegistry")] HttpRequestData req)
     {
         _logger.LogInformation("OData ComplianceRegistry collection requested");
 
@@ -327,7 +327,7 @@ public class ODataFunctions
     // GET /api/odata/ComplianceRegistry({id})
     [Function("GetComplianceById")]
     public async Task<HttpResponseData> GetComplianceById(
-        [HttpTrigger(AuthorizationLevel.Anonymous, "get", Route = "odata/ComplianceRegistry({id})")] HttpRequestData req,
+        [HttpTrigger(AuthorizationLevel.Function, "get", Route = "odata/ComplianceRegistry({id})")] HttpRequestData req,
         string id)
     {
         _logger.LogInformation("OData ComplianceRegistry({Id}) requested", id);
