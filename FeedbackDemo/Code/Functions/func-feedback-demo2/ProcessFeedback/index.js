@@ -12,8 +12,18 @@ const COLUMN_LENGTH = 2000;
 // The start of an error text is enough. The processing log can get several of them and has little room.
 const ERROR_TEXT_LENGTH = 150;
 
-// Language detection and Translator have different codes for these languages.
+// Translator and the analysis of a text have other codes for these languages than the language detection.
 const TRANSLATOR_CODES = { zh_chs: 'zh-Hans', zh_cht: 'zh-Hant', no: 'nb', tl: 'fil', dgo: 'doi' };
+const ANALYSIS_CODES = { zh_chs: 'zh-hans', zh_cht: 'zh-hant', tl: 'fil', kmr: 'ku' };
+
+// Text Analytics refuses a text in any other language. The sentiment and the key phrases have a few more than the entities.
+const ENTITY_LANGUAGES = [
+    'af', 'am', 'ar', 'as', 'az', 'bg', 'bn', 'bs', 'ca', 'cs', 'cy', 'da', 'de', 'el', 'en', 'es', 'et', 'eu', 'fa', 'fi',
+    'fr', 'ga', 'gl', 'gu', 'he', 'hi', 'hr', 'hu', 'hy', 'id', 'it', 'ja', 'ka', 'kk', 'km', 'kn', 'ko', 'ku', 'ky', 'lo',
+    'lt', 'lv', 'mg', 'mk', 'ml', 'mn', 'mr', 'ms', 'my', 'ne', 'nl', 'no', 'or', 'pa', 'pl', 'ps', 'pt', 'ro', 'ru', 'sk',
+    'sl', 'so', 'sq', 'sr', 'sv', 'sw', 'ta', 'te', 'th', 'tr', 'ug', 'uk', 'ur', 'uz', 'vi', 'zh-hans', 'zh-hant'
+];
+const SENTIMENT_LANGUAGES = [...ENTITY_LANGUAGES, 'be', 'eo', 'fil', 'ha', 'jv', 'la', 'sa', 'sd', 'si', 'su', 'xh', 'yi'];
 
 // TODO: add dead letter queue handling for failed messages
 
@@ -34,6 +44,7 @@ module.exports = async function (context, mySbMsg) {
         enrichedFeedback.languageName = languageResult.languageName;
         processingLog.stages.push({ stage: 1, name: 'Language Detection', status: 'Success', result: languageResult, timestamp: new Date().toISOString() });
 
+        let textLanguage = languageResult.language;
         if (languageResult.language !== 'en' && languageResult.confidence > 0.5) {
             const translationResult = await translateText(feedback.feedbackText, languageResult.language, context);
             enrichedFeedback.originalText = feedback.feedbackText;
@@ -44,6 +55,7 @@ module.exports = async function (context, mySbMsg) {
             } else {
                 // The analysis uses all of a long translation, and the column gets the start.
                 textToAnalyze = translationResult.translatedText;
+                textLanguage = 'en';
                 enrichedFeedback.translatedText = shorten(textToAnalyze, COLUMN_LENGTH);
                 processingLog.stages.push({ stage: 2, name: 'Translation', status: 'Success', result: { from: languageResult.language, to: 'en', translated: true }, timestamp: new Date().toISOString() });
             }
@@ -53,7 +65,7 @@ module.exports = async function (context, mySbMsg) {
             processingLog.stages.push({ stage: 2, name: 'Translation', status: 'Skipped', result: { reason: 'Already in English' }, timestamp: new Date().toISOString() });
         }
 
-        const sentimentResult = await analyzeSentiment(textToAnalyze, context);
+        const sentimentResult = await analyzeSentiment(textToAnalyze, textLanguage, context);
         const categoryMap = {
             'positive': { label: 'Positive', value: 100000000 },
             'neutral': { label: 'Neutral', value: 100000001 },
@@ -85,7 +97,7 @@ module.exports = async function (context, mySbMsg) {
 
         // The reply can be written without key phrases and entities, so the run goes on when one of them fails.
         try {
-            const keyPhrases = await extractKeyPhrases(textToAnalyze, context);
+            const keyPhrases = await extractKeyPhrases(textToAnalyze, textLanguage, context);
             enrichedFeedback.keyPhrases = keyPhrases.join(', ');
             processingLog.stages.push({ stage: 4, name: 'Key Phrase Extraction', status: 'Success', result: { found: keyPhrases.length }, timestamp: new Date().toISOString() });
         } catch (error) {
@@ -95,7 +107,7 @@ module.exports = async function (context, mySbMsg) {
 
         let entities;
         try {
-            const entityResult = await extractEntities(textToAnalyze, context);
+            const entityResult = await extractEntities(textToAnalyze, textLanguage, context);
             entities = entityResult.entities;
             enrichedFeedback.entities = JSON.stringify(entityResult.storedEntities);
             enrichedFeedback.entitySummary = entityResult.summary;
@@ -168,29 +180,35 @@ async function translateText(text, fromLanguage, context) {
     }
 }
 
-async function analyzeSentiment(text, context) {
+// Returns the code for a text in the detected language. A language that is not supported is replaced by English.
+function analysisCode(language, supportedLanguages) {
+    const code = ANALYSIS_CODES[language] || language;
+    return supportedLanguages.includes(code) ? code : 'en';
+}
+
+async function analyzeSentiment(text, language, context) {
     const endpoint = process.env.COGNITIVE_ENDPOINT;
     const apiKey = process.env.COGNITIVE_KEY;
-    const requestBody = JSON.stringify({ documents: [{ id: '1', language: 'en', text: text }] });
+    const requestBody = JSON.stringify({ documents: [{ id: '1', language: analysisCode(language, SENTIMENT_LANGUAGES), text: text }] });
 
     const doc = await makeCognitiveRequest(`${endpoint}/text/analytics/v3.1/sentiment`, apiKey, requestBody, context);
     return { sentiment: doc.sentiment, confidenceScores: doc.confidenceScores };
 }
 
-async function extractKeyPhrases(text, context) {
+async function extractKeyPhrases(text, language, context) {
     const endpoint = process.env.COGNITIVE_ENDPOINT;
     const apiKey = process.env.COGNITIVE_KEY;
-    const requestBody = JSON.stringify({ documents: [{ id: '1', language: 'en', text: text }] });
+    const requestBody = JSON.stringify({ documents: [{ id: '1', language: analysisCode(language, SENTIMENT_LANGUAGES), text: text }] });
 
     const doc = await makeCognitiveRequest(`${endpoint}/text/analytics/v3.1/keyPhrases`, apiKey, requestBody, context);
     return doc.keyPhrases;
 }
 
-async function extractEntities(text, context) {
+async function extractEntities(text, language, context) {
     const endpoint = process.env.COGNITIVE_ENDPOINT;
     const apiKey = process.env.COGNITIVE_KEY;
     const url = `${endpoint}/text/analytics/v3.1/entities/recognition/general`;
-    const requestBody = JSON.stringify({ documents: [{ id: '1', language: 'en', text: text }] });
+    const requestBody = JSON.stringify({ documents: [{ id: '1', language: analysisCode(language, ENTITY_LANGUAGES), text: text }] });
 
     const doc = await makeCognitiveRequest(url, apiKey, requestBody, context);
 
