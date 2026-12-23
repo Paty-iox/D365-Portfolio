@@ -48,7 +48,8 @@ ApexInsurance.ClaimForm = (function () {
         // After a change of address, the old coordinates stay on the form until the plugin has replaced them.
         // Coordinates that the user has just typed belong to the address that is on the form now.
         var areTyped = isUnsaved(formContext, FIELD_INCIDENT_LATITUDE) || isUnsaved(formContext, FIELD_INCIDENT_LONGITUDE);
-        if (!areTyped && shown && shown.latitude !== null && shown.latitude === location.latitude && shown.longitude === location.longitude) return shown;
+        var hadPin = !!shown && shown.latitude !== null && shown.longitude !== null;
+        if (hadPin && !areTyped && shown.latitude === location.latitude && shown.longitude === location.longitude) return shown;
 
         shownLocations[claimId] = location;
         return location;

@@ -276,6 +276,35 @@ describe("claim location map", () => {
         expect(page.retrieveMultipleRecords).toHaveBeenCalledTimes(1);
     });
 
+    test("only a new position moves the map, or a map that was covered", async () => {
+        const page = openPage({ value: "key" });
+        await page.show(SYDNEY);
+        const [map] = page.atlas.maps;
+        map.raise("ready");
+        map.setCamera.mockClear();
+
+        await page.show({ ...SYDNEY, address: "Shed 7, Sydney" });
+        expect(map.setCamera).not.toHaveBeenCalled();
+        expect(page.atlas.lastPopup.options.content).toContain("Shed 7, Sydney");
+
+        await page.show(NEW_YORK);
+        expect(map.setCamera).toHaveBeenCalledTimes(1);
+
+        await page.show(NO_LOCATION);
+        await page.show(NEW_YORK);
+        expect(map.setCamera).toHaveBeenCalledTimes(2);
+    });
+
+    test("the status region stays when the map covers the message, so the next message is announced", async () => {
+        const page = openPage({ value: "key" });
+        await page.show(SYDNEY);
+        page.atlas.maps[0].raise("ready");
+
+        const status = page.window.document.querySelector("[role=status]");
+        expect(status.contains(page.window.document.getElementById("nodata-title"))).toBe(true);
+        expect(status.closest(".hidden")).toBeNull();
+    });
+
     test.each([401, 403])("tells the user when the key is refused with %i, also after a change", async (status) => {
         const page = openPage({ value: "wrong-key" });
         await page.show(SYDNEY);
