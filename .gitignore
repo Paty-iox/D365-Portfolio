@@ -44,6 +44,7 @@ nul
 .env
 .env.local
 *.config.local
+local.settings.json
 
 # Temporary files
 *.tmp

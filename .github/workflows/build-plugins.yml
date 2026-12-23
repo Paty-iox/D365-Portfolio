@@ -5,50 +5,73 @@ on:
     branches: [master]
     paths:
       - 'ApexClaims/Code/Plugins/**'
+      - 'ContosoDemo/Code/Contoso.VendorRisk.Plugins/**'
+      - '.github/workflows/build-plugins.yml'
   pull_request:
     branches: [master]
     paths:
       - 'ApexClaims/Code/Plugins/**'
+      - 'ContosoDemo/Code/Contoso.VendorRisk.Plugins/**'
+      - '.github/workflows/build-plugins.yml'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
     name: Build .NET Plugins
     runs-on: windows-latest
 
+    # A package with a known high or critical vulnerability fails the build
+    env:
+      NuGetAuditMode: all
+      WarningsAsErrors: NU1903;NU1904
+
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup MSBuild
-        uses: microsoft/setup-msbuild@v2
-
-      - name: Setup NuGet
-        uses: nuget/setup-nuget@v2
-
-      - name: Restore ClaimGeocoder
-        run: dotnet restore
-        working-directory: ApexClaims/Code/Plugins/ClaimGeocoder
-
-      - name: Restore ClaimWeather
-        run: dotnet restore
-        working-directory: ApexClaims/Code/Plugins/ClaimWeather
+      - uses: actions/checkout@v7
 
       - name: Build ClaimGeocoder (Release)
-        run: dotnet build --configuration Release --no-restore
-        working-directory: ApexClaims/Code/Plugins/ClaimGeocoder
+        run: dotnet build ApexClaims/Code/Plugins/ClaimGeocoder --configuration Release
 
       - name: Build ClaimWeather (Release)
-        run: dotnet build --configuration Release --no-restore
-        working-directory: ApexClaims/Code/Plugins/ClaimWeather
+        run: dotnet build ApexClaims/Code/Plugins/ClaimWeather --configuration Release
+
+      - name: Build Contoso.VendorRisk.Plugins (Release)
+        run: dotnet build ContosoDemo/Code/Contoso.VendorRisk.Plugins --configuration Release
+
+      # When the name, major or minor version, or key changes, Dataverse keeps running the old assembly
+      - name: Check assembly identities
+        run: |
+          $expected = @{
+            'ApexClaims/Code/Plugins/ClaimGeocoder/bin/Release/net48/ClaimGeocoder.dll' = 'ClaimGeocoder 1.0 b1a88f5cdc9fe50f'
+            'ApexClaims/Code/Plugins/ClaimWeather/bin/Release/net48/ClaimWeather.dll' = 'ClaimWeather 1.0 795ae7ad2a651281'
+            'ContosoDemo/Code/Contoso.VendorRisk.Plugins/bin/Release/net48/Contoso.VendorRisk.Plugins.dll' = 'Contoso.VendorRisk.Plugins 1.0 fcc6f098bf1065ba'
+          }
+          foreach ($path in $expected.Keys) {
+            $assembly = [Reflection.AssemblyName]::GetAssemblyName((Resolve-Path $path))
+            $actual = '{0} {1} {2}' -f $assembly.Name, $assembly.Version.ToString(2), [Convert]::ToHexString($assembly.GetPublicKeyToken()).ToLower()
+            if ($actual -ne $expected[$path]) { throw "$path is '$actual', expected '$($expected[$path])'" }
+            Write-Host "$actual is unchanged (build $($assembly.Version))"
+          }
 
       - name: Upload ClaimGeocoder artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ClaimGeocoder
-          path: ApexClaims/Code/Plugins/ClaimGeocoder/bin/Release/net462/ClaimGeocoder.dll
+          path: ApexClaims/Code/Plugins/ClaimGeocoder/bin/Release/net48/ClaimGeocoder.dll
+          if-no-files-found: error
 
       - name: Upload ClaimWeather artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ClaimWeather
-          path: ApexClaims/Code/Plugins/ClaimWeather/bin/Release/net462/ClaimWeather.dll
+          path: ApexClaims/Code/Plugins/ClaimWeather/bin/Release/net48/ClaimWeather.dll
+          if-no-files-found: error
+
+      - name: Upload Contoso.VendorRisk.Plugins artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Contoso.VendorRisk.Plugins
+          path: ContosoDemo/Code/Contoso.VendorRisk.Plugins/bin/Release/net48/Contoso.VendorRisk.Plugins.dll
+          if-no-files-found: error
