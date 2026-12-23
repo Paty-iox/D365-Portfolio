@@ -1,14 +1,14 @@
 using System;
 using Microsoft.Xrm.Sdk;
+using Microsoft.Xrm.Sdk.Query;
 using Moq;
 using Xunit;
 
 namespace ApexClaims.Plugins.Tests
 {
     /// <summary>
-    /// Unit tests for ClaimGeocoder plugin.
-    /// Note: Retry logic (3 retries with exponential backoff) is tested via integration tests.
-    /// Transient errors that trigger retry: Timeout, ConnectFailure, NameResolutionFailure, 5xx status codes.
+    /// Unit tests for ClaimGeocoder plugin up to the point where it calls the geocoding function.
+    /// The call itself is covered in ClaimGeocoderCallTests.
     /// </summary>
     public class ClaimGeocoderTests
     {
@@ -29,6 +29,8 @@ namespace ApexClaims.Plugins.Tests
             _traceMock = new Mock<ITracingService>();
             _serviceProviderMock = new Mock<IServiceProvider>();
 
+            _contextMock.Setup(c => c.PreEntityImages).Returns(new EntityImageCollection());
+
             _serviceFactoryMock
                 .Setup(f => f.CreateOrganizationService(It.IsAny<Guid?>()))
                 .Returns(_serviceMock.Object);
@@ -42,6 +44,19 @@ namespace ApexClaims.Plugins.Tests
             _serviceProviderMock
                 .Setup(sp => sp.GetService(typeof(ITracingService)))
                 .Returns(_traceMock.Object);
+
+            // The stored claim has the location that was just saved and coordinates from an earlier one
+            _serviceMock
+                .Setup(s => s.Retrieve(ClaimEntityName, It.IsAny<Guid>(), It.IsAny<ColumnSet>()))
+                .Returns((string entityName, Guid id, ColumnSet columns) =>
+                {
+                    var target = (Entity)_contextMock.Object.InputParameters["Target"];
+                    var claim = new Entity(entityName, id);
+                    claim[IncidentLocationField] = target[IncidentLocationField];
+                    claim["new_incidentlatitude"] = -33.8688m;
+                    claim["new_incidentlongitude"] = 151.2093m;
+                    return claim;
+                });
         }
 
         [Fact]

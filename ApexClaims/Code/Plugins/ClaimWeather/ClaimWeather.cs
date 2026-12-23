@@ -1,21 +1,20 @@
 using System;
-using System.IO;
-using System.Net;
+using System.Globalization;
 using System.Runtime.Serialization;
-using System.Runtime.Serialization.Json;
-using System.Text;
 using Microsoft.Xrm.Sdk;
+using Microsoft.Xrm.Sdk.PluginTelemetry;
 using Microsoft.Xrm.Sdk.Query;
 
 namespace ApexClaims.Plugins
 {
-    // TODO: cache weather data for same location/date combinations
+    /// <summary>
+    /// Records the historical weather for a claim's incident coordinates and date.
+    /// Register on new_claim, Post-Operation, Asynchronous: Create, and Update filtered on
+    /// new_incidentlatitude, new_incidentlongitude and new_incidentdate.
+    /// The Update step needs a pre-image named PreImage with these three columns and new_weatherconditions.
+    /// </summary>
     public class ClaimWeather : IPlugin
     {
-        private const int ApiTimeoutMs = 15000;
-        private const int MaxRetries = 3;
-        private const int BaseRetryDelayMs = 500;
-
         private const string EnvVarWeatherUrl = "new_weatherapiurl";
         private const string EnvVarWeatherKey = "new_weatherapikey";
 
@@ -31,102 +30,194 @@ namespace ApexClaims.Plugins
             var serviceFactory = (IOrganizationServiceFactory)serviceProvider.GetService(typeof(IOrganizationServiceFactory));
             var service = serviceFactory.CreateOrganizationService(context.UserId);
             var trace = (ITracingService)serviceProvider.GetService(typeof(ITracingService));
+            var logger = (ILogger)serviceProvider.GetService(typeof(ILogger));
 
             try
             {
                 trace.Trace("ClaimWeather started");
 
                 if (!ValidateContext(context, trace))
-                {
                     return;
-                }
 
                 Entity target = (Entity)context.InputParameters["Target"];
 
-                if (context.MessageName.Equals("Update", StringComparison.OrdinalIgnoreCase))
+                if (context.MessageName.Equals("Update", StringComparison.OrdinalIgnoreCase) &&
+                    !target.Contains(IncidentLatitudeField) &&
+                    !target.Contains(IncidentLongitudeField) &&
+                    !target.Contains(IncidentDateField))
                 {
-                    if (!target.Contains(IncidentLatitudeField) &&
-                        !target.Contains(IncidentLongitudeField) &&
-                        !target.Contains(IncidentDateField))
+                    trace.Trace("ClaimWeather: No relevant fields changed, skipping");
+                    return;
+                }
+
+                // The claim may have changed since this job was queued, so work from its current values
+                Entity claim = ReadClaim(service, target.Id);
+
+                Entity previous = FindPreviousPlaceAndDay(context, claim, trace);
+
+                WeatherApiResponse weather;
+                try
+                {
+                    weather = GetWeather(claim, service, trace, logger);
+                }
+                catch (Exception lookupError) when (previous != null)
+                {
+                    trace.Trace("ClaimWeather: Clearing the previous weather, the lookup failed: {0}", lookupError.Message);
+                    try
                     {
-                        trace.Trace("ClaimWeather: No relevant fields changed, skipping");
-                        return;
+                        SetConditions(service, claim, null, trace, previous);
                     }
-                }
-
-                Entity claim = service.Retrieve(ClaimEntityName, target.Id, new ColumnSet(
-                    IncidentLatitudeField,
-                    IncidentLongitudeField,
-                    IncidentDateField,
-                    WeatherConditionsField
-                ));
-
-                decimal? latitude = claim.GetAttributeValue<decimal?>(IncidentLatitudeField);
-                decimal? longitude = claim.GetAttributeValue<decimal?>(IncidentLongitudeField);
-                DateTime? incidentDate = claim.GetAttributeValue<DateTime?>(IncidentDateField);
-
-                if (!latitude.HasValue || !longitude.HasValue)
-                {
-                    trace.Trace("ClaimWeather: Missing coordinates, skipping weather lookup");
-                    return;
-                }
-
-                if (latitude.Value < -90m || latitude.Value > 90m ||
-                    longitude.Value < -180m || longitude.Value > 180m)
-                {
-                    trace.Trace("ClaimWeather: Invalid coordinate range");
-                    return;
-                }
-
-                if (!incidentDate.HasValue)
-                {
-                    trace.Trace("ClaimWeather: Missing incident date");
-                    return;
-                }
-
-                // Weather API uses UTC; late-evening local times may return previous day's data
-                if (incidentDate.Value.Date > DateTime.UtcNow.Date)
-                {
-                    trace.Trace("ClaimWeather: Incident date is in the future, skipping weather lookup");
-                    return;
-                }
-
-                string apiUrl = GetEnvironmentVariable(service, EnvVarWeatherUrl, trace);
-                string apiKey = GetEnvironmentVariable(service, EnvVarWeatherKey, trace);
-
-                if (string.IsNullOrEmpty(apiUrl) || string.IsNullOrEmpty(apiKey))
-                {
-                    trace.Trace("ClaimWeather: Skipped - Environment variables {0} and {1} must be configured", EnvVarWeatherUrl, EnvVarWeatherKey);
-                    return;
-                }
-
-                var weatherResult = CallWeatherApi(apiUrl, apiKey, latitude.Value, longitude.Value, incidentDate.Value, trace);
-
-                if (weatherResult != null && weatherResult.Success && !string.IsNullOrEmpty(weatherResult.Conditions))
-                {
-                    string existingConditions = claim.GetAttributeValue<string>(WeatherConditionsField);
-                    if (existingConditions != weatherResult.Conditions)
+                    catch (Exception ex)
                     {
-                        Entity updateEntity = new Entity(ClaimEntityName, target.Id);
-                        updateEntity[WeatherConditionsField] = weatherResult.Conditions;
-                        service.Update(updateEntity);
-                        trace.Trace("ClaimWeather: Weather conditions updated successfully");
+                        // The lookup's own error has to reach Dataverse, because it decides whether the job runs again
+                        trace.Trace("ClaimWeather: The weather could not be cleared: {0}", ex);
+                        logger?.LogError(ex, "ClaimWeather could not clear the previous weather");
                     }
-                    else
-                    {
-                        trace.Trace("ClaimWeather: Weather conditions unchanged, skipping update");
-                    }
+                    throw;
                 }
-                else
-                {
-                    trace.Trace("ClaimWeather: No weather conditions returned - {0}",
-                        weatherResult?.Error ?? "API call failed");
-                }
+
+                if (weather == null)
+                    return;
+
+                if (weather.Success && !string.IsNullOrEmpty(weather.Conditions))
+                    SetConditions(service, claim, weather.Conditions, trace);
+                else if (previous != null)
+                    SetConditions(service, claim, null, trace, previous);
+            }
+            catch (InvalidPluginExecutionException)
+            {
+                throw;
             }
             catch (Exception ex)
             {
-                trace.Trace("ClaimWeather: Error - {0}", ex.Message);
+                trace.Trace("ClaimWeather: Error - {0}", ex);
+                logger?.LogError(ex, "ClaimWeather failed");
+                throw new InvalidPluginExecutionException(
+                    "The claim's weather conditions could not be updated. Change the incident date or location to try again, and contact your administrator if the problem continues.", ex);
             }
+        }
+
+        /// <summary>Returns null when the weather service is not configured, and an empty answer when the claim has no usable place or date.</summary>
+        private static WeatherApiResponse GetWeather(Entity claim, IOrganizationService service, ITracingService trace, ILogger logger)
+        {
+            decimal? latitude = claim.GetAttributeValue<decimal?>(IncidentLatitudeField);
+            decimal? longitude = claim.GetAttributeValue<decimal?>(IncidentLongitudeField);
+            DateTime? incidentDate = claim.GetAttributeValue<DateTime?>(IncidentDateField);
+
+            if (!latitude.HasValue || !longitude.HasValue)
+            {
+                trace.Trace("ClaimWeather: Missing coordinates, skipping weather lookup");
+                return new WeatherApiResponse();
+            }
+
+            if (latitude.Value < -90m || latitude.Value > 90m ||
+                longitude.Value < -180m || longitude.Value > 180m)
+            {
+                trace.Trace("ClaimWeather: Invalid coordinate range");
+                return new WeatherApiResponse();
+            }
+
+            if (!incidentDate.HasValue)
+            {
+                trace.Trace("ClaimWeather: Missing incident date");
+                return new WeatherApiResponse();
+            }
+
+            // Dataverse gives the date and time in UTC, so this is the UTC day of the incident (see Known limits in the README)
+            if (incidentDate.Value.Date > DateTime.UtcNow.Date)
+            {
+                trace.Trace("ClaimWeather: Incident date is in the future, skipping weather lookup");
+                return new WeatherApiResponse();
+            }
+
+            string apiUrl = EnvironmentVariables.Get(service, EnvVarWeatherUrl);
+            string apiKey = EnvironmentVariables.Get(service, EnvVarWeatherKey);
+
+            if (string.IsNullOrWhiteSpace(apiUrl) || string.IsNullOrWhiteSpace(apiKey))
+            {
+                trace.Trace("ClaimWeather: Skipped - Environment variables {0} and {1} must be configured", EnvVarWeatherUrl, EnvVarWeatherKey);
+                return null;
+            }
+
+            var result = new FunctionClient("weather service", trace, logger)
+                .Post<WeatherApiRequest, WeatherApiResponse>(apiUrl, apiKey, new WeatherApiRequest
+                {
+                    Latitude = latitude.Value,
+                    Longitude = longitude.Value,
+                    Date = incidentDate.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+                });
+
+            if (!result.Success)
+                trace.Trace("ClaimWeather: No weather conditions returned - {0}", result.Error);
+
+            return result;
+        }
+
+        private static Entity ReadClaim(IOrganizationService service, Guid claimId)
+        {
+            return service.Retrieve(ClaimEntityName, claimId, new ColumnSet(
+                IncidentLatitudeField,
+                IncidentLongitudeField,
+                IncidentDateField,
+                WeatherConditionsField));
+        }
+
+        /// <summary>
+        /// Returns the claim as it was before this save, when the save replaced its place or day.
+        /// Returns null when the stored weather may be right. That includes weather a claim had before its first
+        /// complete place and date, which no lookup can have written.
+        /// </summary>
+        private static Entity FindPreviousPlaceAndDay(IPluginExecutionContext context, Entity claim, ITracingService trace)
+        {
+            Entity before = PreImage.Get(context, trace);
+
+            bool isReplaced = before != null
+                && before.GetAttributeValue<decimal?>(IncidentLatitudeField).HasValue
+                && before.GetAttributeValue<decimal?>(IncidentLongitudeField).HasValue
+                && before.GetAttributeValue<DateTime?>(IncidentDateField).HasValue
+                && !HaveSamePlaceAndDay(before, claim);
+
+            return isReplaced ? before : null;
+        }
+
+        /// <summary>Leaves out the time, because the weather is looked up for a whole day.</summary>
+        private static bool HaveSamePlaceAndDay(Entity one, Entity other)
+        {
+            return one.GetAttributeValue<decimal?>(IncidentLatitudeField) == other.GetAttributeValue<decimal?>(IncidentLatitudeField)
+                && one.GetAttributeValue<decimal?>(IncidentLongitudeField) == other.GetAttributeValue<decimal?>(IncidentLongitudeField)
+                && one.GetAttributeValue<DateTime?>(IncidentDateField)?.Date == other.GetAttributeValue<DateTime?>(IncidentDateField)?.Date;
+        }
+
+        /// <param name="previous">Set to clear only the weather of this earlier version of the claim. Other weather was entered with the save or later.</param>
+        private static void SetConditions(IOrganizationService service, Entity usedClaim, string conditions, ITracingService trace, Entity previous = null)
+        {
+            Entity claim = ReadClaim(service, usedClaim.Id);
+
+            // Jobs can finish in any order, so an older one must not overwrite the result of a newer one
+            if (!HaveSamePlaceAndDay(claim, usedClaim))
+            {
+                trace.Trace("ClaimWeather: Place or date changed in the meantime, leaving the claim to the next job");
+                return;
+            }
+
+            string storedConditions = claim.GetAttributeValue<string>(WeatherConditionsField);
+
+            if (previous != null && storedConditions != previous.GetAttributeValue<string>(WeatherConditionsField))
+            {
+                trace.Trace("ClaimWeather: The weather is not that of the previous place and date, keeping it");
+                return;
+            }
+
+            if (storedConditions == conditions)
+            {
+                trace.Trace("ClaimWeather: Weather conditions unchanged, skipping update");
+                return;
+            }
+
+            var updateEntity = new Entity(ClaimEntityName, claim.Id);
+            updateEntity[WeatherConditionsField] = conditions;
+            service.Update(updateEntity);
+            trace.Trace("ClaimWeather: Weather conditions updated");
         }
 
         private bool ValidateContext(IPluginExecutionContext context, ITracingService trace)
@@ -153,161 +244,6 @@ namespace ApexClaims.Plugins
 
             return true;
         }
-
-        private string GetEnvironmentVariable(IOrganizationService service, string schemaName, ITracingService trace)
-        {
-            try
-            {
-                var query = new QueryExpression("environmentvariablevalue")
-                {
-                    ColumnSet = new ColumnSet("value"),
-                    Criteria = new FilterExpression
-                    {
-                        Conditions =
-                        {
-                            new ConditionExpression("statecode", ConditionOperator.Equal, 0)
-                        }
-                    },
-                    LinkEntities =
-                    {
-                        new LinkEntity
-                        {
-                            LinkFromEntityName = "environmentvariablevalue",
-                            LinkToEntityName = "environmentvariabledefinition",
-                            LinkFromAttributeName = "environmentvariabledefinitionid",
-                            LinkToAttributeName = "environmentvariabledefinitionid",
-                            LinkCriteria = new FilterExpression
-                            {
-                                Conditions =
-                                {
-                                    new ConditionExpression("schemaname", ConditionOperator.Equal, schemaName)
-                                }
-                            }
-                        }
-                    }
-                };
-
-                var results = service.RetrieveMultiple(query);
-                if (results.Entities.Count > 0)
-                {
-                    return results.Entities[0].GetAttributeValue<string>("value");
-                }
-            }
-            catch (Exception ex)
-            {
-                trace.Trace("ClaimWeather: Failed to get environment variable {0} - {1}", schemaName, ex.Message);
-            }
-
-            return null;
-        }
-
-        // HttpWebRequest used due to .NET 4.6.2 plugin runtime; revisit on upgrade
-        private WeatherApiResponse CallWeatherApi(string apiUrl, string apiKey, decimal latitude, decimal longitude, DateTime date, ITracingService trace)
-        {
-            Exception lastException = null;
-
-            for (int attempt = 1; attempt <= MaxRetries; attempt++)
-            {
-                try
-                {
-                    trace.Trace("Calling WeatherLookup function, attempt {0}/{1}", attempt, MaxRetries);
-
-                    var request = (HttpWebRequest)WebRequest.Create(apiUrl);
-                    request.Method = "POST";
-                    request.ContentType = "application/json";
-                    request.Timeout = ApiTimeoutMs;
-                    request.Headers.Add("x-functions-key", apiKey);
-
-                    var requestBody = new WeatherApiRequest
-                    {
-                        Latitude = latitude,
-                        Longitude = longitude,
-                        Date = date.ToString("yyyy-MM-dd")
-                    };
-                    byte[] bodyBytes = SerializeToJson(requestBody);
-                    request.ContentLength = bodyBytes.Length;
-
-                    using (Stream requestStream = request.GetRequestStream())
-                    {
-                        requestStream.Write(bodyBytes, 0, bodyBytes.Length);
-                    }
-
-                    using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
-                    using (Stream responseStream = response.GetResponseStream())
-                    {
-                        trace.Trace("ClaimWeather: Response received - Status: {0}", response.StatusCode);
-                        return DeserializeFromJson<WeatherApiResponse>(responseStream);
-                    }
-                }
-                catch (WebException webEx)
-                {
-                    lastException = webEx;
-                    trace.Trace("Web error (attempt {0}): {1}", attempt, webEx.Message);
-
-                    if (webEx.Response != null)
-                    {
-                        try
-                        {
-                            using (Stream errorStream = webEx.Response.GetResponseStream())
-                            {
-                                var errorResponse = DeserializeFromJson<WeatherApiResponse>(errorStream);
-                                if (errorResponse != null) return errorResponse;
-                            }
-                        }
-                        catch { }
-                    }
-
-                    if (!IsTransientError(webEx)) break;
-                }
-                catch (Exception ex)
-                {
-                    lastException = ex;
-                    trace.Trace("API error (attempt {0}): {1}", attempt, ex.Message);
-                }
-
-                if (attempt < MaxRetries)
-                {
-                    int delayMs = BaseRetryDelayMs * (int)Math.Pow(2, attempt - 1);
-                    trace.Trace("Retrying in {0}ms", delayMs);
-                    System.Threading.Thread.Sleep(delayMs);
-                }
-            }
-
-            trace.Trace("All retry attempts exhausted: {0}", lastException?.Message ?? "Unknown");
-            return null;
-        }
-
-        private bool IsTransientError(WebException webEx)
-        {
-            if (webEx.Status == WebExceptionStatus.Timeout ||
-                webEx.Status == WebExceptionStatus.ConnectFailure ||
-                webEx.Status == WebExceptionStatus.NameResolutionFailure)
-                return true;
-
-            if (webEx.Response is HttpWebResponse httpResponse)
-            {
-                int statusCode = (int)httpResponse.StatusCode;
-                return statusCode >= 500 && statusCode < 600;
-            }
-
-            return false;
-        }
-
-        private byte[] SerializeToJson<T>(T obj)
-        {
-            var serializer = new DataContractJsonSerializer(typeof(T));
-            using (var stream = new MemoryStream())
-            {
-                serializer.WriteObject(stream, obj);
-                return stream.ToArray();
-            }
-        }
-
-        private T DeserializeFromJson<T>(Stream stream)
-        {
-            var serializer = new DataContractJsonSerializer(typeof(T));
-            return (T)serializer.ReadObject(stream);
-        }
     }
 
     #region Weather Data Contracts
@@ -328,7 +264,8 @@ namespace ApexClaims.Plugins
     [DataContract]
     internal class WeatherApiResponse
     {
-        [DataMember(Name = "success")]
+        /// <summary>False means there is no weather for that place and date. The function reports its own failures with an HTTP error.</summary>
+        [DataMember(Name = "success", IsRequired = true)]
         public bool Success { get; set; }
 
         [DataMember(Name = "conditions")]
