@@ -423,7 +423,7 @@ Report Date: ${footerDate}`;
             teamsSummary: teamsSummary,
             executiveSummary: {
                 totalFeedback: stats.totalFeedback,
-                sentimentScore: stats.avgSentimentScore,
+                sentimentScore: stats.totalFeedback === 0 ? null : favorability / 100,
                 criticalCases: stats.byPriority.critical,
                 trend: trends.volumeChange.trend,
                 alertCount: trends.alerts.length

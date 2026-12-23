@@ -26,19 +26,21 @@ function messages(entries) {
 }
 
 // The baseline in the function has 42 entries: 25 positive, 10 neutral and 7 negative.
+const BASELINE_SHARE = 25 / 42;
+
 describe('AnalyzeTrends Azure Function', () => {
     test('reports the same numbers as unchanged', async () => {
         const { status, body } = await call({ currentStats: period(25, 10, 7) });
 
         expect(status).toBe(200);
         expect(body.volumeChange).toEqual({ current: 42, previous: 42, change: 0, percentChange: '0.0', trend: 'unchanged' });
-        expect(body.sentimentChange).toEqual({ current: 0.6, previous: 0.6, change: '0.00', trend: 'unchanged' });
+        expect(body.sentimentChange).toEqual({ current: BASELINE_SHARE, previous: BASELINE_SHARE, change: '0.00', trend: 'unchanged' });
         expect(messages(body.insights)).toContain('Overall sentiment is unchanged with 60% positive feedback');
     });
 
     test.each([
         ['more and better', period(44, 10, 1), { change: 13, percentChange: '31.0', trend: 'increasing' }, { current: 0.8, change: '0.20', trend: 'improving' }],
-        ['less and worse', period(10, 10, 1), { change: -21, percentChange: '-50.0', trend: 'decreasing' }, { current: 0.48, change: '-0.12', trend: 'declining' }]
+        ['less and worse', period(10, 10, 1), { change: -21, percentChange: '-50.0', trend: 'decreasing' }, { current: 10 / 21, change: '-0.12', trend: 'declining' }]
     ])('reports %s feedback', async (_, currentStats, volumeChange, sentimentChange) => {
         const { body } = await call({ currentStats });
 
@@ -46,10 +48,22 @@ describe('AnalyzeTrends Azure Function', () => {
         expect(body.sentimentChange).toMatchObject(sentimentChange);
     });
 
+    // Each share rounds to 59 or 60 percent, so only the exact shares give the right answer.
+    test.each([
+        ['a rise of 0.9 points', [302, 198], { change: '0.01', trend: 'improving' }],
+        ['a rise of 0.4 points', [599, 401], { change: '0.00', trend: 'unchanged' }],
+        ['a fall of 0.1 points', [297, 203], { change: '0.00', trend: 'unchanged' }],
+        ['a fall of 0.9 points', [586, 414], { change: '-0.01', trend: 'declining' }]
+    ])('compares the exact shares for %s', async (_, [positive, negative], expected) => {
+        const { body } = await call({ currentStats: period(positive, 0, negative) });
+
+        expect(body.sentimentChange).toMatchObject(expected);
+    });
+
     test('takes the sentiment from the counts and not from the confidence', async () => {
         const { body } = await call({ currentStats: period(0, 0, 10) });
 
-        expect(body.sentimentChange).toEqual({ current: 0, previous: 0.6, change: '-0.60', trend: 'declining' });
+        expect(body.sentimentChange).toEqual({ current: 0, previous: BASELINE_SHARE, change: '-0.60', trend: 'declining' });
         expect(messages(body.insights)).toContain('Overall sentiment is declining with 0% positive feedback');
     });
 
@@ -58,7 +72,7 @@ describe('AnalyzeTrends Azure Function', () => {
 
         expect(status).toBe(200);
         expect(body.volumeChange).toMatchObject({ change: -42, percentChange: '-100.0', trend: 'decreasing' });
-        expect(body.sentimentChange).toEqual({ current: null, previous: 0.6, change: null, trend: null });
+        expect(body.sentimentChange).toEqual({ current: null, previous: BASELINE_SHARE, change: null, trend: null });
         expect(messages(body.insights)).toEqual(['No feedback was received in this period']);
     });
 
