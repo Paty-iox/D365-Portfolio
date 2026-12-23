@@ -32,6 +32,7 @@ module.exports = async function (context, mySbMsg) {
 
     const feedback = typeof mySbMsg === 'string' ? JSON.parse(mySbMsg) : mySbMsg;
     context.log('Feedback ID:', feedback.id || 'N/A');
+    if (typeof feedback.feedbackText !== 'string') throw new Error('The message has no text in feedbackText');
 
     const processingLog = { startTime: new Date().toISOString(), stages: [] };
     const enrichedFeedback = { ...feedback };

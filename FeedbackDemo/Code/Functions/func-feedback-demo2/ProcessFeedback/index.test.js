@@ -118,6 +118,24 @@ describe('ProcessFeedback Azure Function', () => {
         });
     });
 
+    describe('when there is no text', () => {
+        test.each([['is missing', undefined], ['is null', null], ['is a number', 5]])('fails the run before the first request when it %s', async (_, feedbackText) => {
+            const requests = fakeServices();
+
+            await expect(run(JSON.stringify({ ...FEEDBACK, feedbackText }))).rejects.toThrow('The message has no text in feedbackText');
+
+            expect(requests).toEqual([]);
+        });
+
+        test('sends feedback with an empty text to the topic', async () => {
+            const requests = fakeServices({ language: refusal({ code: 'InvalidArgument', message: 'Document text is empty.' }) });
+
+            await run({ ...FEEDBACK, feedbackText: '' });
+
+            expect(sentMessages(requests)).toEqual([expect.objectContaining({ feedbackText: '', sentimentCategory: 'Neutral', priority: 'Medium' })]);
+        });
+    });
+
     describe('translation', () => {
         test('analyses the translation of feedback in another language', async () => {
             const requests = fakeServices({ language: GERMAN });
