@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Runtime.Serialization;
 using Microsoft.Xrm.Sdk;
 using Microsoft.Xrm.Sdk.PluginTelemetry;
@@ -20,6 +21,8 @@ namespace ApexClaims.Plugins
         private const string IncidentLatitudeField = "new_incidentlatitude";
         private const string IncidentLongitudeField = "new_incidentlongitude";
         private const string ClaimEntityName = "new_claim";
+
+        private static readonly string[] Coordinates = { IncidentLatitudeField, IncidentLongitudeField };
 
         public void Execute(IServiceProvider serviceProvider)
         {
@@ -46,27 +49,31 @@ namespace ApexClaims.Plugins
 
                 // The claim may have changed since this job was queued, so work from its current location
                 string location = ReadClaim(service, target.Id).GetAttributeValue<string>(IncidentLocationField);
+                Entity before = PreImage.Get(context, trace);
 
                 if (string.IsNullOrWhiteSpace(location))
                 {
-                    trace.Trace("Location empty, clearing coordinates");
-                    SetCoordinates(service, target.Id, location, null, null, trace);
+                    trace.Trace("Location empty, skipping the lookup");
+                    ClearOldCoordinates(service, target.Id, location, before, trace);
                     return;
                 }
-
-                Entity previous = FindPreviousLocation(context, location, trace);
 
                 GeocodeApiResponse result;
                 try
                 {
                     result = Geocode(location, service, trace, logger);
                 }
-                catch (Exception lookupError) when (previous != null)
+                catch (Exception lookupError)
                 {
-                    trace.Trace("Clearing the previous location's coordinates, the lookup failed: {0}", lookupError.Message);
+                    trace.Trace("The lookup failed: {0}", lookupError.Message);
                     try
                     {
-                        SetCoordinates(service, target.Id, location, null, null, trace, previous);
+                        ClearOldCoordinates(service, target.Id, location, before, trace);
+                    }
+                    catch (InvalidPluginExecutionException)
+                    {
+                        // The claim was saved before every attempt, so only another run of the job can clear the coordinates
+                        throw;
                     }
                     catch (Exception ex)
                     {
@@ -82,13 +89,12 @@ namespace ApexClaims.Plugins
 
                 if (result.Success)
                 {
-                    SetCoordinates(service, target.Id, location, result.Latitude, result.Longitude, trace);
+                    SetCoordinates(service, target.Id, location, result, before, trace);
                 }
                 else
                 {
                     trace.Trace("Address not found: {0}", result.Error);
-                    if (previous != null)
-                        SetCoordinates(service, target.Id, location, null, null, trace, previous);
+                    ClearOldCoordinates(service, target.Id, location, before, trace);
                 }
             }
             catch (InvalidPluginExecutionException)
@@ -157,54 +163,98 @@ namespace ApexClaims.Plugins
                 IncidentLongitudeField));
         }
 
-        /// <summary>
-        /// Returns the claim as it was before this save, when the save replaced its location.
-        /// Returns null when the stored coordinates may be right for the current location.
-        /// </summary>
-        private static Entity FindPreviousLocation(IPluginExecutionContext context, string location, ITracingService trace)
+        /// <summary>Returns false when the coordinates from before the save may be right for the current location.</summary>
+        private static bool IsLocationReplaced(Entity before, Entity claim)
         {
-            Entity before = PreImage.Get(context, trace);
-            string oldLocation = before?.GetAttributeValue<string>(IncidentLocationField);
+            string location = claim.GetAttributeValue<string>(IncidentLocationField);
 
-            bool isReplaced = !string.IsNullOrWhiteSpace(oldLocation) && oldLocation != location;
+            // Without a pre-image only an empty location is known to be a new one
+            if (before == null)
+                return string.IsNullOrWhiteSpace(location);
 
-            return isReplaced ? before : null;
+            string oldLocation = before.GetAttributeValue<string>(IncidentLocationField);
+            return !string.IsNullOrWhiteSpace(oldLocation) && oldLocation != location;
         }
 
-        /// <param name="previous">Set to clear only the coordinates of this earlier version of the claim. Others were entered with the save or later.</param>
-        private static void SetCoordinates(IOrganizationService service, Guid claimId, string location, decimal? latitude, decimal? longitude, ITracingService trace, Entity previous = null)
+        private static void SetCoordinates(IOrganizationService service, Guid claimId, string location, GeocodeApiResponse match, Entity before, ITracingService trace)
         {
-            Entity claim = ReadClaim(service, claimId);
+            ClaimUpdate.Write(service, () => ReadClaim(service, claimId), claim =>
+            {
+                // Jobs can finish in any order, so an older one must not overwrite the result of a newer one
+                if (claim.GetAttributeValue<string>(IncidentLocationField) != location)
+                {
+                    trace.Trace("Location changed in the meantime, the match is not used");
+                    return GetUpdateToClear(claim, location, before, trace);
+                }
 
-            // Jobs can finish in any order, so an older one must not overwrite the result of a newer one
-            if (claim.GetAttributeValue<string>(IncidentLocationField) != location)
+                if (claim.GetAttributeValue<decimal?>(IncidentLatitudeField) == match.Latitude &&
+                    claim.GetAttributeValue<decimal?>(IncidentLongitudeField) == match.Longitude)
+                {
+                    trace.Trace("Coordinates unchanged, skipping update");
+                    return null;
+                }
+
+                // If only one is new, the other may belong to the old location, but the match is right for the current one
+                if (Coordinates.All(column => PreImage.IsNewValue(claim, before, column)))
+                {
+                    trace.Trace("The coordinates came with the save or later, keeping them");
+                    return null;
+                }
+
+                return new Entity(ClaimEntityName, claim.Id)
+                {
+                    [IncidentLatitudeField] = match.Latitude,
+                    [IncidentLongitudeField] = match.Longitude
+                };
+            }, trace);
+        }
+
+        /// <param name="location">The location that this job has worked with.</param>
+        private static void ClearOldCoordinates(IOrganizationService service, Guid claimId, string location, Entity before, ITracingService trace)
+        {
+            ClaimUpdate.Write(service, () => ReadClaim(service, claimId), claim => GetUpdateToClear(claim, location, before, trace), trace);
+        }
+
+        /// <summary>Returns null when the claim no longer has the coordinates from before the save, when they may be right for its location, or when the next job looks that location up.</summary>
+        private static Entity GetUpdateToClear(Entity claim, string location, Entity before, ITracingService trace)
+        {
+            string currentLocation = claim.GetAttributeValue<string>(IncidentLocationField);
+            bool hasOtherLocation = !string.IsNullOrWhiteSpace(currentLocation) && currentLocation != location;
+
+            if (hasOtherLocation && !string.IsNullOrWhiteSpace(location))
             {
                 trace.Trace("Location changed in the meantime, leaving the claim to the next job");
-                return;
+                return null;
             }
 
-            decimal? storedLatitude = claim.GetAttributeValue<decimal?>(IncidentLatitudeField);
-            decimal? storedLongitude = claim.GetAttributeValue<decimal?>(IncidentLongitudeField);
-
-            if (previous != null &&
-                (storedLatitude != previous.GetAttributeValue<decimal?>(IncidentLatitudeField) ||
-                 storedLongitude != previous.GetAttributeValue<decimal?>(IncidentLongitudeField)))
+            if (!IsLocationReplaced(before, claim))
             {
-                trace.Trace("The coordinates are not those of the previous location, keeping them");
-                return;
+                trace.Trace("The coordinates may be right for this location, keeping them");
+                return null;
             }
 
-            if (storedLatitude == latitude && storedLongitude == longitude)
+            if (Coordinates.Any(column => PreImage.IsNewValue(claim, before, column)))
             {
-                trace.Trace("Coordinates unchanged, skipping update");
-                return;
+                trace.Trace("Coordinates came with the save or later, keeping them");
+                return null;
             }
 
-            var updateEntity = new Entity(ClaimEntityName, claimId);
-            updateEntity[IncidentLatitudeField] = latitude;
-            updateEntity[IncidentLongitudeField] = longitude;
-            service.Update(updateEntity);
-            trace.Trace("Coordinates updated");
+            var changes = new Entity(ClaimEntityName, claim.Id);
+            foreach (string column in Coordinates.Where(column => claim.GetAttributeValue<decimal?>(column) != null))
+                changes[column] = null;
+
+            if (changes.Attributes.Count == 0)
+                return null;
+
+            // The job of a location that was entered after an empty one cannot tell that the coordinates are old. This job can,
+            // but only a lookup shows whether they are right for the new location, too
+            if (hasOtherLocation)
+            {
+                trace.Trace("A location was entered in the meantime, so the job has to run again and look it up");
+                throw ClaimUpdate.RunAgain();
+            }
+
+            return changes;
         }
     }
 

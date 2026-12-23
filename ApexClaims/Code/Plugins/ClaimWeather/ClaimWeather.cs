@@ -52,20 +52,24 @@ namespace ApexClaims.Plugins
 
                 // The claim may have changed since this job was queued, so work from its current values
                 Entity claim = ReadClaim(service, target.Id);
-
-                Entity previous = FindPreviousPlaceAndDay(context, claim, trace);
+                Entity before = PreImage.Get(context, trace);
 
                 WeatherApiResponse weather;
                 try
                 {
                     weather = GetWeather(claim, service, trace, logger);
                 }
-                catch (Exception lookupError) when (previous != null)
+                catch (Exception lookupError)
                 {
-                    trace.Trace("ClaimWeather: Clearing the previous weather, the lookup failed: {0}", lookupError.Message);
+                    trace.Trace("ClaimWeather: The lookup failed: {0}", lookupError.Message);
                     try
                     {
-                        SetConditions(service, claim, null, trace, previous);
+                        ClearOldConditions(service, claim, before, trace);
+                    }
+                    catch (InvalidPluginExecutionException)
+                    {
+                        // The claim was saved before every attempt, so only another run of the job can clear the weather
+                        throw;
                     }
                     catch (Exception ex)
                     {
@@ -80,9 +84,9 @@ namespace ApexClaims.Plugins
                     return;
 
                 if (weather.Success && !string.IsNullOrEmpty(weather.Conditions))
-                    SetConditions(service, claim, weather.Conditions, trace);
-                else if (previous != null)
-                    SetConditions(service, claim, null, trace, previous);
+                    SetConditions(service, claim, weather.Conditions, before, trace);
+                else
+                    ClearOldConditions(service, claim, before, trace);
             }
             catch (InvalidPluginExecutionException)
             {
@@ -162,22 +166,11 @@ namespace ApexClaims.Plugins
                 WeatherConditionsField));
         }
 
-        /// <summary>
-        /// Returns the claim as it was before this save, when the save replaced its place or day.
-        /// Returns null when the stored weather may be right. That includes weather a claim had before its first
-        /// complete place and date, which no lookup can have written.
-        /// </summary>
-        private static Entity FindPreviousPlaceAndDay(IPluginExecutionContext context, Entity claim, ITracingService trace)
+        private static bool HasPlaceAndDay(Entity claim)
         {
-            Entity before = PreImage.Get(context, trace);
-
-            bool isReplaced = before != null
-                && before.GetAttributeValue<decimal?>(IncidentLatitudeField).HasValue
-                && before.GetAttributeValue<decimal?>(IncidentLongitudeField).HasValue
-                && before.GetAttributeValue<DateTime?>(IncidentDateField).HasValue
-                && !HaveSamePlaceAndDay(before, claim);
-
-            return isReplaced ? before : null;
+            return claim.GetAttributeValue<decimal?>(IncidentLatitudeField).HasValue
+                && claim.GetAttributeValue<decimal?>(IncidentLongitudeField).HasValue
+                && claim.GetAttributeValue<DateTime?>(IncidentDateField).HasValue;
         }
 
         /// <summary>Leaves out the time, because the weather is looked up for a whole day.</summary>
@@ -188,36 +181,76 @@ namespace ApexClaims.Plugins
                 && one.GetAttributeValue<DateTime?>(IncidentDateField)?.Date == other.GetAttributeValue<DateTime?>(IncidentDateField)?.Date;
         }
 
-        /// <param name="previous">Set to clear only the weather of this earlier version of the claim. Other weather was entered with the save or later.</param>
-        private static void SetConditions(IOrganizationService service, Entity usedClaim, string conditions, ITracingService trace, Entity previous = null)
+        /// <param name="usedClaim">The claim with the place and date that the conditions were looked up for.</param>
+        private static void SetConditions(IOrganizationService service, Entity usedClaim, string conditions, Entity before, ITracingService trace)
         {
-            Entity claim = ReadClaim(service, usedClaim.Id);
+            ClaimUpdate.Write(service, () => ReadClaim(service, usedClaim.Id), claim =>
+            {
+                // Jobs can finish in any order, so an older one must not overwrite the result of a newer one
+                if (!HaveSamePlaceAndDay(claim, usedClaim))
+                {
+                    trace.Trace("ClaimWeather: Place or date changed in the meantime, the result is not used");
+                    return GetUpdateToClear(claim, usedClaim, before, trace);
+                }
 
-            // Jobs can finish in any order, so an older one must not overwrite the result of a newer one
-            if (!HaveSamePlaceAndDay(claim, usedClaim))
+                if (claim.GetAttributeValue<string>(WeatherConditionsField) == conditions)
+                {
+                    trace.Trace("ClaimWeather: Weather conditions unchanged, skipping update");
+                    return null;
+                }
+
+                if (PreImage.IsNewValue(claim, before, WeatherConditionsField))
+                {
+                    trace.Trace("ClaimWeather: The weather came with the save or later, keeping it");
+                    return null;
+                }
+
+                return new Entity(ClaimEntityName, claim.Id) { [WeatherConditionsField] = conditions };
+            }, trace);
+        }
+
+        /// <param name="usedClaim">The claim with the place and date that this job has worked with.</param>
+        private static void ClearOldConditions(IOrganizationService service, Entity usedClaim, Entity before, ITracingService trace)
+        {
+            ClaimUpdate.Write(service, () => ReadClaim(service, usedClaim.Id), claim => GetUpdateToClear(claim, usedClaim, before, trace), trace);
+        }
+
+        /// <summary>Returns null when the claim no longer has the weather from before the save, when it may be right for the claim's place and day, or when the next job looks these up.</summary>
+        private static Entity GetUpdateToClear(Entity claim, Entity usedClaim, Entity before, ITracingService trace)
+        {
+            bool hasOtherPlaceOrDay = HasPlaceAndDay(claim) && !HaveSamePlaceAndDay(claim, usedClaim);
+
+            if (hasOtherPlaceOrDay && HasPlaceAndDay(usedClaim))
             {
                 trace.Trace("ClaimWeather: Place or date changed in the meantime, leaving the claim to the next job");
-                return;
+                return null;
             }
 
-            string storedConditions = claim.GetAttributeValue<string>(WeatherConditionsField);
-
-            if (previous != null && storedConditions != previous.GetAttributeValue<string>(WeatherConditionsField))
+            // Weather on a claim without a complete place and date was most likely typed, so it is not cleared
+            if (before == null || !HasPlaceAndDay(before) || HaveSamePlaceAndDay(before, claim))
             {
-                trace.Trace("ClaimWeather: The weather is not that of the previous place and date, keeping it");
-                return;
+                trace.Trace("ClaimWeather: The weather may be right for this place and date, keeping it");
+                return null;
             }
 
-            if (storedConditions == conditions)
+            if (PreImage.IsNewValue(claim, before, WeatherConditionsField))
             {
-                trace.Trace("ClaimWeather: Weather conditions unchanged, skipping update");
-                return;
+                trace.Trace("ClaimWeather: The weather came with the save or later, keeping it");
+                return null;
             }
 
-            var updateEntity = new Entity(ClaimEntityName, claim.Id);
-            updateEntity[WeatherConditionsField] = conditions;
-            service.Update(updateEntity);
-            trace.Trace("ClaimWeather: Weather conditions updated");
+            if (claim.GetAttributeValue<string>(WeatherConditionsField) == null)
+                return null;
+
+            // The job of a place or date that completes the claim cannot tell that the weather is old. This job can,
+            // but only a lookup shows whether it is right for the new place and date, too
+            if (hasOtherPlaceOrDay)
+            {
+                trace.Trace("ClaimWeather: Place and date were completed in the meantime, so the job has to run again and look up the weather");
+                throw ClaimUpdate.RunAgain();
+            }
+
+            return new Entity(ClaimEntityName, claim.Id) { [WeatherConditionsField] = null };
         }
 
         private bool ValidateContext(IPluginExecutionContext context, ITracingService trace)

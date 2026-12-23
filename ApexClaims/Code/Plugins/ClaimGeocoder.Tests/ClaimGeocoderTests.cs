@@ -1,5 +1,6 @@
 using System;
 using Microsoft.Xrm.Sdk;
+using Microsoft.Xrm.Sdk.Messages;
 using Microsoft.Xrm.Sdk.Query;
 using Moq;
 using Xunit;
@@ -73,7 +74,7 @@ namespace ApexClaims.Plugins.Tests
             plugin.Execute(_serviceProviderMock.Object);
 
             // Assert - no updates should be made
-            _serviceMock.Verify(s => s.Update(It.IsAny<Entity>()), Times.Never);
+            _serviceMock.Verify(s => s.Execute(It.IsAny<OrganizationRequest>()), Times.Never);
             _traceMock.Verify(t => t.Trace(It.Is<string>(msg => msg.Contains("Wrong entity")), It.IsAny<object[]>()), Times.Once);
         }
 
@@ -91,7 +92,7 @@ namespace ApexClaims.Plugins.Tests
             plugin.Execute(_serviceProviderMock.Object);
 
             // Assert
-            _serviceMock.Verify(s => s.Update(It.IsAny<Entity>()), Times.Never);
+            _serviceMock.Verify(s => s.Execute(It.IsAny<OrganizationRequest>()), Times.Never);
             _traceMock.Verify(t => t.Trace(It.Is<string>(msg => msg.Contains("Wrong message")), It.IsAny<object[]>()), Times.Once);
         }
 
@@ -109,7 +110,7 @@ namespace ApexClaims.Plugins.Tests
             plugin.Execute(_serviceProviderMock.Object);
 
             // Assert
-            _serviceMock.Verify(s => s.Update(It.IsAny<Entity>()), Times.Never);
+            _serviceMock.Verify(s => s.Execute(It.IsAny<OrganizationRequest>()), Times.Never);
             _traceMock.Verify(t => t.Trace(It.Is<string>(msg => msg.Contains("No target")), It.IsAny<object[]>()), Times.Once);
         }
 
@@ -133,7 +134,7 @@ namespace ApexClaims.Plugins.Tests
             plugin.Execute(_serviceProviderMock.Object);
 
             // Assert - no coordinate updates since location wasn't changed
-            _serviceMock.Verify(s => s.Update(It.IsAny<Entity>()), Times.Never);
+            _serviceMock.Verify(s => s.Execute(It.IsAny<OrganizationRequest>()), Times.Never);
             _traceMock.Verify(t => t.Trace(It.Is<string>(msg => msg.Contains("not changed")), It.IsAny<object[]>()), Times.Once);
         }
 
@@ -148,7 +149,7 @@ namespace ApexClaims.Plugins.Tests
             var inputParams = new ParameterCollection { { "Target", target } };
 
             _contextMock.Setup(c => c.PrimaryEntityName).Returns(ClaimEntityName);
-            _contextMock.Setup(c => c.MessageName).Returns("Create");
+            _contextMock.Setup(c => c.MessageName).Returns("Update");
             _contextMock.Setup(c => c.InputParameters).Returns(inputParams);
             _contextMock.Setup(c => c.UserId).Returns(Guid.NewGuid());
 
@@ -163,14 +164,7 @@ namespace ApexClaims.Plugins.Tests
             plugin.Execute(_serviceProviderMock.Object);
 
             // Assert - coordinates should be cleared (set to null)
-            _serviceMock.Verify(s => s.Update(It.Is<Entity>(e =>
-                e.LogicalName == ClaimEntityName &&
-                e.Id == claimId &&
-                e.Contains("new_incidentlatitude") &&
-                e.Contains("new_incidentlongitude") &&
-                e["new_incidentlatitude"] == null &&
-                e["new_incidentlongitude"] == null
-            )), Times.Once);
+            VerifyCoordinatesCleared(claimId);
         }
 
         [Fact]
@@ -200,7 +194,7 @@ namespace ApexClaims.Plugins.Tests
 
             // Assert - should skip with message about missing config
             _traceMock.Verify(t => t.Trace(It.Is<string>(msg => msg.Contains("must be configured")), It.IsAny<object[]>()), Times.Once);
-            _serviceMock.Verify(s => s.Update(It.IsAny<Entity>()), Times.Never);
+            _serviceMock.Verify(s => s.Execute(It.IsAny<OrganizationRequest>()), Times.Never);
         }
 
         [Fact]
@@ -214,7 +208,7 @@ namespace ApexClaims.Plugins.Tests
             var inputParams = new ParameterCollection { { "Target", target } };
 
             _contextMock.Setup(c => c.PrimaryEntityName).Returns(ClaimEntityName);
-            _contextMock.Setup(c => c.MessageName).Returns("Create");
+            _contextMock.Setup(c => c.MessageName).Returns("Update");
             _contextMock.Setup(c => c.InputParameters).Returns(inputParams);
             _contextMock.Setup(c => c.UserId).Returns(Guid.NewGuid());
 
@@ -229,14 +223,7 @@ namespace ApexClaims.Plugins.Tests
             plugin.Execute(_serviceProviderMock.Object);
 
             // Assert - coordinates should be cleared (set to null)
-            _serviceMock.Verify(s => s.Update(It.Is<Entity>(e =>
-                e.LogicalName == ClaimEntityName &&
-                e.Id == claimId &&
-                e.Contains("new_incidentlatitude") &&
-                e.Contains("new_incidentlongitude") &&
-                e["new_incidentlatitude"] == null &&
-                e["new_incidentlongitude"] == null
-            )), Times.Once);
+            VerifyCoordinatesCleared(claimId);
         }
 
         [Fact]
@@ -250,7 +237,7 @@ namespace ApexClaims.Plugins.Tests
             var inputParams = new ParameterCollection { { "Target", target } };
 
             _contextMock.Setup(c => c.PrimaryEntityName).Returns(ClaimEntityName);
-            _contextMock.Setup(c => c.MessageName).Returns("Create");
+            _contextMock.Setup(c => c.MessageName).Returns("Update");
             _contextMock.Setup(c => c.InputParameters).Returns(inputParams);
             _contextMock.Setup(c => c.UserId).Returns(Guid.NewGuid());
 
@@ -264,10 +251,7 @@ namespace ApexClaims.Plugins.Tests
             plugin.Execute(_serviceProviderMock.Object);
 
             // Assert - whitespace-only should also clear coordinates
-            _serviceMock.Verify(s => s.Update(It.Is<Entity>(e =>
-                e["new_incidentlatitude"] == null &&
-                e["new_incidentlongitude"] == null
-            )), Times.Once);
+            VerifyCoordinatesCleared(claimId);
         }
 
         [Theory]
@@ -297,6 +281,18 @@ namespace ApexClaims.Plugins.Tests
 
             // Assert - should not reject due to wrong message
             _traceMock.Verify(t => t.Trace(It.Is<string>(msg => msg.Contains("Wrong message")), It.IsAny<object[]>()), Times.Never);
+        }
+
+        private void VerifyCoordinatesCleared(Guid claimId)
+        {
+            _serviceMock.Verify(s => s.Execute(It.Is<UpdateRequest>(r =>
+                r.Target.LogicalName == ClaimEntityName &&
+                r.Target.Id == claimId &&
+                r.Target.Contains("new_incidentlatitude") &&
+                r.Target.Contains("new_incidentlongitude") &&
+                r.Target["new_incidentlatitude"] == null &&
+                r.Target["new_incidentlongitude"] == null
+            )), Times.Once);
         }
     }
 }
