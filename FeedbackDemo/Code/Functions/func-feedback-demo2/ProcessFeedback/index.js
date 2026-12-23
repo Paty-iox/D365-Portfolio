@@ -117,7 +117,7 @@ module.exports = async function (context, mySbMsg) {
 
         // When a later step failed, the sentiment is already there and stays.
         if (!enrichedFeedback.sentimentCategory) {
-            const fallbackResult = basicSentiment(feedback.feedbackText);
+            const fallbackResult = basicSentiment(textToAnalyze);
             enrichedFeedback.sentimentScore = fallbackResult.score;
             enrichedFeedback.sentimentCategory = fallbackResult.category;
             enrichedFeedback.sentimentCategoryValue = fallbackResult.value;
@@ -373,11 +373,14 @@ function createSasToken(uri, keyName, key) {
 
 function basicSentiment(text) {
     const lowerText = text.toLowerCase();
-    const positiveWords = ['great', 'excellent', 'amazing', 'love', 'fantastic', 'wonderful', 'awesome', 'super', 'useful', 'helpful'];
-    const negativeWords = ['bad', 'terrible', 'awful', 'hate', 'worst', 'poor', 'disappointed', 'frustrated', 'angry', 'useless'];
+    // A word counts with every ending, such as "greatest" and "hated". "super" and "bad" need the
+    // word boundary, because they are also the start of words such as "supervisor" and "badge".
+    const positiveWords = ['great', 'excellent', 'amazing', 'love', 'fantastic', 'wonderful', 'awesome', 'super\\b', 'superb', 'superfast', 'superior', 'useful', 'helpful'];
+    const negativeWords = ['bad\\b', 'badly', 'terrible', 'awful', 'hate', 'worst', 'poor', 'disappointed', 'frustrated', 'angry', 'useless', 'unhelpful'];
+    const isInText = (word) => new RegExp(`\\b${word}`).test(lowerText);
 
-    let positiveCount = positiveWords.filter(word => lowerText.includes(word)).length;
-    let negativeCount = negativeWords.filter(word => lowerText.includes(word)).length;
+    let positiveCount = positiveWords.filter(isInText).length;
+    let negativeCount = negativeWords.filter(isInText).length;
 
     if (positiveCount > negativeCount) return { category: 'Positive', value: 100000000, score: 0.75 };
     if (negativeCount > positiveCount) return { category: 'Negative', value: 100000002, score: 0.25 };
