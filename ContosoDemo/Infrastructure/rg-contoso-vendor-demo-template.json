@@ -1199,7 +1199,7 @@
           }
         ],
         "hostNamesDisabled": false,
-        "httpsOnly": false,
+        "httpsOnly": true,
         "hyperV": false,
         "ipMode": "IPv4",
         "isXenon": false,
