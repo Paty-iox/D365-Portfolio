@@ -22,34 +22,39 @@ module.exports = async function (context, req) {
     // ----------------------------------------------------------
     const previousPeriod = {
         totalFeedback: 42,
-        bySentiment: { positive: 25, neutral: 10, negative: 7 },
-        avgSentimentScore: 0.68
+        bySentiment: { positive: 25, neutral: 10, negative: 7 }
     };
 
+    context.res = {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+        body: comparePeriods(currentStats, previousPeriod)
+    };
+};
+
+function comparePeriods(currentStats, previousPeriod) {
     const trends = {
         volumeChange: {
             current: currentStats.totalFeedback,
             previous: previousPeriod.totalFeedback,
             change: currentStats.totalFeedback - previousPeriod.totalFeedback,
-            percentChange: ((currentStats.totalFeedback - previousPeriod.totalFeedback) / previousPeriod.totalFeedback * 100).toFixed(1),
-            trend: currentStats.totalFeedback > previousPeriod.totalFeedback ? 'increasing' : 'decreasing'
+            percentChange: getPercentChange(currentStats.totalFeedback, previousPeriod.totalFeedback),
+            trend: getTrend(currentStats.totalFeedback, previousPeriod.totalFeedback, 'increasing', 'decreasing')
         },
-        sentimentChange: {
-            current: currentStats.avgSentimentScore,
-            previous: previousPeriod.avgSentimentScore,
-            change: (currentStats.avgSentimentScore - previousPeriod.avgSentimentScore).toFixed(2),
-            trend: currentStats.avgSentimentScore > previousPeriod.avgSentimentScore ? 'improving' : 'declining'
-        },
+        sentimentChange: compareShares(getPositiveShare(currentStats), getPositiveShare(previousPeriod)),
         alerts: [],
         insights: []
     };
 
     // Check for negative feedback spike
-    if (currentStats.bySentiment.negative > previousPeriod.bySentiment.negative * 1.5) {
+    const negative = currentStats.bySentiment.negative;
+    const previousNegative = previousPeriod.bySentiment.negative;
+    if (negative > previousNegative * 1.5) {
+        const increase = previousNegative > 0 ? `by ${((negative / previousNegative - 1) * 100).toFixed(0)}%` : `from 0 to ${negative}`;
         trends.alerts.push({
             type: 'warning',
             title: 'Negative Feedback Spike',
-            message: `Negative feedback increased by ${((currentStats.bySentiment.negative / previousPeriod.bySentiment.negative - 1) * 100).toFixed(0)}% compared to previous period`
+            message: `Negative feedback increased ${increase} compared to previous period`
         });
     }
 
@@ -66,11 +71,19 @@ module.exports = async function (context, req) {
     const topCategory = Object.entries(currentStats.byCategory)
         .sort((a, b) => b[1] - a[1])[0];
 
-    trends.insights.push({
-        type: 'info',
-        title: 'Top Feedback Category',
-        message: `"${topCategory[0]}" received the most feedback with ${topCategory[1]} submissions`
-    });
+    if (currentStats.totalFeedback === 0) {
+        trends.insights.push({
+            type: 'info',
+            title: 'No Feedback',
+            message: 'No feedback was received in this period'
+        });
+    } else {
+        trends.insights.push({
+            type: 'info',
+            title: 'Top Feedback Category',
+            message: `"${topCategory[0]}" received the most feedback with ${topCategory[1]} submissions`
+        });
+    }
 
     // Check multilingual activity
     if (currentStats.byLanguage.english < currentStats.totalFeedback * 0.9) {
@@ -82,11 +95,14 @@ module.exports = async function (context, req) {
         });
     }
 
-    trends.insights.push({
-        type: 'success',
-        title: 'Sentiment Overview',
-        message: `Overall sentiment is ${trends.sentimentChange.trend} with ${(currentStats.avgSentimentScore * 100).toFixed(0)}% positive score`
-    });
+    const { current: positiveShare, trend } = trends.sentimentChange;
+    if (positiveShare !== null) {
+        trends.insights.push({
+            type: 'success',
+            title: 'Sentiment Overview',
+            message: `Overall sentiment ${trend ? `is ${trend} with` : 'stands at'} ${(positiveShare * 100).toFixed(0)}% positive feedback`
+        });
+    }
 
     // Recommendations
     trends.recommendations = [];
@@ -103,9 +119,33 @@ module.exports = async function (context, req) {
 
     trends.analyzedAt = new Date().toISOString();
 
-    context.res = {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-        body: trends
-    };
-};
+    return trends;
+}
+
+// Null means that a period had no feedback, so there is nothing to compare.
+function compareShares(current, previous) {
+    if (current === null || previous === null) return { current, previous, change: null, trend: null };
+    // The trend follows the rounded change, so that a change of 0.00 always reads as unchanged.
+    const change = Number((current - previous).toFixed(2));
+    return { current, previous, change: change.toFixed(2), trend: getTrend(change, 0, 'improving', 'declining') };
+}
+
+function getTrend(current, previous, up, down) {
+    if (current === previous) return 'unchanged';
+    return current > previous ? up : down;
+}
+
+// Null means a start from zero, which has no percentage.
+function getPercentChange(current, previous) {
+    if (current === previous) return '0.0';
+    if (previous === 0) return null;
+    return ((current - previous) / previous * 100).toFixed(1);
+}
+
+// Taken from the counts. The average confidence is also high when all feedback is negative.
+function getPositiveShare(stats) {
+    return stats.totalFeedback === 0 ? null : stats.bySentiment.positive / stats.totalFeedback;
+}
+
+// For the tests. The demo baseline never starts from zero.
+module.exports.comparePeriods = comparePeriods;

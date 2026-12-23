@@ -56,6 +56,27 @@ jobs:
       - name: Run tests
         run: npm test
 
+  feedback-function-tests:
+    name: Feedback Function Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: FeedbackDemo/Code/Functions/func-feedback-demo2
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Run tests
+        run: npm test
+
   web-resource-tests:
     name: Web Resource Tests
     runs-on: ubuntu-latest
