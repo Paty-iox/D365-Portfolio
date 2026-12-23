@@ -14,13 +14,18 @@ Stats/trends endpoints use stub data. Service Bus namespace/topic are demo defau
 | AnalyzeTrends | HTTP |
 | GenerateReport | HTTP |
 
+**Failures:** When the translation fails, the analysis uses the original text, and when OpenAI fails, the reply comes from a template. When any other step fails, the feedback is passed on with the results so far, and the customer gets no reply. When the result cannot be sent, the run fails and Service Bus delivers the feedback again. After the maximum delivery count of the queue, the message goes to the dead-letter queue. Every attempt uses the feedback id as message id, so a topic with duplicate detection drops a result that arrives twice.
+
+**Report:** The favorability score is the share of positive feedback. The date and the default period follow the time zone of the schedule, Sydney. To use another one, change the schedule, GenerateReport and FetchFeedbackStats.
+
+**Tests:** `npm install && npm test` in `Code/Functions/func-feedback-demo2`
 
 ## Logic Apps
 
 | Logic App | Trigger |
 |-----------|---------|
 | logic-feedback-processor | Service Bus Topic |
-| logic-daily-analytics | Recurrence (8 AM) |
+| logic-daily-analytics | Recurrence (8 AM in Sydney) |
 
 ## D365 Components
 
@@ -37,21 +42,25 @@ Stats/trends endpoints use stub data. Service Bus namespace/topic are demo defau
 | COGNITIVE_ENDPOINT | Text Analytics |
 | COGNITIVE_KEY | Text Analytics key |
 | TRANSLATOR_KEY | Translator key |
+| TRANSLATOR_REGION | Azure region of the Translator resource (default `eastus`) |
 | OPENAI_ENDPOINT | Azure OpenAI |
 | OPENAI_KEY | OpenAI key |
 | OPENAI_DEPLOYMENT | GPT model name |
+| sb-feedback-demo_RootManageSharedAccessKey_SERVICEBUS | Service Bus connection string, for the queue trigger and for sending to the topic |
 
 ## Deployment
 
-```bash
-# Infrastructure
-az deployment group create --resource-group rg-feedback-demo --template-file Code/Infrastructure/arm-template.json
+`Code/Infrastructure/arm-template.json` is an export of the demo resource group, for reference only. It has placeholders for the subscription ids, and it does not contain the Service Bus namespace or the settings of the function app.
 
-# Functions
-cd Code/Functions/func-feedback-demo2 && func azure functionapp publish func-feedback-demo2
+**Service Bus:** queue `feedback-incoming`, topic `feedback-analyzed` with the subscriptions `all-feedback` (Logic App) and `negative-feedback` (Teams alert). Turn on duplicate detection when you create the topic, because it cannot be turned on later.
+
+**Functions:** run this in this folder:
+
+```bash
+(cd Code/Functions/func-feedback-demo2 && npm install --omit=dev && func azure functionapp publish func-feedback-demo2)
 ```
 
-Service Bus entities: queue `feedback-incoming`, topic `feedback-analyzed`
+**Logic Apps:** in the code view of the Azure portal, replace the `definition` with the one from the file in `Code/LogicApps`, and keep the `parameters` with your connections. The files belong to the demo environment, so enter your own organization URL, function URLs and function keys.
 
 ## Documentation
 
