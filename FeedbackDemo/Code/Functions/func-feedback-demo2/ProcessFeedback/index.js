@@ -62,7 +62,8 @@ module.exports = async function (context, mySbMsg) {
         } else {
             enrichedFeedback.originalText = feedback.feedbackText;
             enrichedFeedback.translatedText = null;
-            processingLog.stages.push({ stage: 2, name: 'Translation', status: 'Skipped', result: { reason: 'Already in English' }, timestamp: new Date().toISOString() });
+            const reason = languageResult.language === 'en' ? 'Already in English' : 'Language not certain';
+            processingLog.stages.push({ stage: 2, name: 'Translation', status: 'Skipped', result: { reason }, timestamp: new Date().toISOString() });
         }
 
         const sentimentResult = await analyzeSentiment(textToAnalyze, textLanguage, context);
