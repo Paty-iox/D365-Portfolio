@@ -44,7 +44,7 @@ module.exports = async function (context, req) {
 
     const percentOfTotal = (count) => stats.totalFeedback === 0 ? 0 : Math.round(count / stats.totalFeedback * 100);
 
-    // Taken from the counts. The average confidence is also high when all feedback is negative.
+    // The share of positive feedback in percent
     const favorability = percentOfTotal(stats.bySentiment.positive);
 
     const { trend, percentChange } = trends.volumeChange;
