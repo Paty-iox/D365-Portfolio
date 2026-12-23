@@ -5,6 +5,10 @@ const crypto = require('crypto');
 const API_TIMEOUT_MS = 10000;
 const OPENAI_TIMEOUT_MS = 30000;
 
+// The columns for the translation, the entities and the processing log hold 2000 characters.
+// Dataverse refuses the whole update when one text is longer.
+const COLUMN_LENGTH = 2000;
+
 // TODO: add dead letter queue handling for failed messages
 
 module.exports = async function (context, mySbMsg) {
@@ -27,12 +31,14 @@ module.exports = async function (context, mySbMsg) {
         if (languageResult.language !== 'en' && languageResult.confidence > 0.5) {
             const translationResult = await translateText(feedback.feedbackText, languageResult.language, context);
             enrichedFeedback.originalText = feedback.feedbackText;
-            enrichedFeedback.translatedText = translationResult.translatedText;
             if (translationResult.error) {
                 // The analysis goes on with the original text.
+                enrichedFeedback.translatedText = null;
                 processingLog.stages.push({ stage: 2, name: 'Translation', status: 'Failed', error: translationResult.error, timestamp: new Date().toISOString() });
             } else {
+                // The analysis uses all of a long translation, and the column gets the start.
                 textToAnalyze = translationResult.translatedText;
+                enrichedFeedback.translatedText = shorten(textToAnalyze, COLUMN_LENGTH);
                 processingLog.stages.push({ stage: 2, name: 'Translation', status: 'Success', result: { from: languageResult.language, to: 'en', translated: true }, timestamp: new Date().toISOString() });
             }
         } else {
@@ -75,9 +81,9 @@ module.exports = async function (context, mySbMsg) {
         enrichedFeedback.keyPhrases = (await extractKeyPhrases(textToAnalyze, context)).join(', ');
 
         const entityResult = await extractEntities(textToAnalyze, context);
-        enrichedFeedback.entities = JSON.stringify(entityResult.entities);
+        enrichedFeedback.entities = JSON.stringify(entityResult.storedEntities);
         enrichedFeedback.entitySummary = entityResult.summary;
-        processingLog.stages.push({ stage: 4, name: 'Entity Extraction', status: 'Success', result: entityResult, timestamp: new Date().toISOString() });
+        processingLog.stages.push({ stage: 4, name: 'Entity Extraction', status: 'Success', result: { found: entityResult.totalCount, stored: entityResult.storedCount }, timestamp: new Date().toISOString() });
 
         const autoResponse = await generateAutoResponse(feedback.customerName, textToAnalyze, sentimentInfo.label, entityResult.entities, context);
         enrichedFeedback.autoResponse = autoResponse;
@@ -171,12 +177,11 @@ async function extractEntities(text, context) {
     const result = await makeCognitiveRequest(url, apiKey, requestBody, context);
     const doc = result.documents[0];
 
-    const groupedEntities = {};
-    doc.entities.forEach(entity => {
-        const category = entity.category;
-        if (!groupedEntities[category]) groupedEntities[category] = [];
-        groupedEntities[category].push({ text: entity.text, confidence: entity.confidenceScore, subcategory: entity.subcategory || null });
-    });
+    const groupedEntities = groupByCategory(doc.entities);
+
+    // The last entities are left out when the column cannot hold all of them.
+    const stored = [...doc.entities];
+    while (JSON.stringify(groupByCategory(stored)).length > COLUMN_LENGTH) stored.pop();
 
     const summaryParts = [];
     if (groupedEntities.Product) summaryParts.push(`Products: ${groupedEntities.Product.map(e => e.text).join(', ')}`);
@@ -184,7 +189,28 @@ async function extractEntities(text, context) {
     if (groupedEntities.Location) summaryParts.push(`Locations: ${groupedEntities.Location.map(e => e.text).join(', ')}`);
     if (groupedEntities.Organization) summaryParts.push(`Organizations: ${groupedEntities.Organization.map(e => e.text).join(', ')}`);
 
-    return { entities: groupedEntities, summary: summaryParts.join(' | ') || 'No entities detected', totalCount: doc.entities.length };
+    return {
+        entities: groupedEntities,
+        summary: summaryParts.join(' | ') || 'No entities detected',
+        totalCount: doc.entities.length,
+        storedEntities: groupByCategory(stored),
+        storedCount: stored.length
+    };
+}
+
+function groupByCategory(entities) {
+    const groupedEntities = {};
+    entities.forEach(entity => {
+        const category = entity.category;
+        if (!groupedEntities[category]) groupedEntities[category] = [];
+        groupedEntities[category].push({ text: entity.text, confidence: entity.confidenceScore, subcategory: entity.subcategory || null });
+    });
+    return groupedEntities;
+}
+
+// Returns the start of a text that is too long, with "…" at its end. Leaves out half of a surrogate pair.
+function shorten(text, length) {
+    return text.length > length ? `${text.slice(0, length - 1).replace(/[\uD800-\uDBFF]$/, '')}…` : text;
 }
 
 async function generateAutoResponse(customerName, feedbackText, sentiment, entities, context) {

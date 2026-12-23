@@ -22,6 +22,10 @@ function stages(message) {
     return JSON.parse(message.processingLog).stages.map(({ name, status }) => `${name}: ${status}`);
 }
 
+function stage(message, stageName) {
+    return JSON.parse(message.processingLog).stages.find(({ name }) => name === stageName);
+}
+
 describe('ProcessFeedback Azure Function', () => {
     beforeEach(() => {
         https.request.mockReset();
@@ -148,6 +152,48 @@ describe('ProcessFeedback Azure Function', () => {
 
             // new_processingstages holds 2000 characters
             expect(sentMessages(requests)[0].processingLog.length).toBeLessThan(1500);
+        });
+    });
+
+    // Dataverse refuses the whole update when one text is longer than its column.
+    describe('results for columns with 2000 characters', () => {
+        const parcels = (count) => Array.from({ length: count }, (_, i) => ({ text: `parcel ${i + 1}`, category: 'Product', confidenceScore: 0.8 }));
+
+        test('leaves room in the processing log when there are many entities', async () => {
+            const requests = fakeServices({ entities: json({ documents: [{ entities: parcels(30) }] }) });
+
+            await run();
+
+            const [message] = sentMessages(requests);
+            expect(message.processingLog.length).toBeLessThanOrEqual(2000);
+            expect(stage(message, 'Entity Extraction').result).toEqual({ found: 30, stored: 30 });
+            expect(JSON.parse(message.entities).Product).toHaveLength(30);
+        });
+
+        test('stores as many entities as the column holds', async () => {
+            const requests = fakeServices({ entities: json({ documents: [{ entities: parcels(100) }] }) });
+
+            await run();
+
+            const [message] = sentMessages(requests);
+            const { Product } = JSON.parse(message.entities);
+            expect(message.entities.length).toBeLessThanOrEqual(2000);
+            expect(message.entities.length).toBeGreaterThan(1900);
+            expect(Product.at(-1).text).toBe(`parcel ${Product.length}`);
+            expect(stage(message, 'Entity Extraction').result).toEqual({ found: 100, stored: Product.length });
+        });
+
+        test.each([
+            ['of 2000 characters', 'x'.repeat(2000), 'x'.repeat(2000)],
+            ['of 2001 characters', 'x'.repeat(2001), `${'x'.repeat(1999)}…`],
+            ['with an emoji where it is cut', `${'x'.repeat(1998)}😀😀`, `${'x'.repeat(1998)}…`]
+        ])('analyses all of a translation %s and stores what the column holds', async (_, text, stored) => {
+            const requests = fakeServices({ language: GERMAN, translation: json([{ translations: [{ text }] }]) });
+
+            await run();
+
+            expect(sentMessages(requests)[0].translatedText).toBe(stored);
+            expect(requests.find(({ service }) => service === 'sentiment').body).toContain(text);
         });
     });
 
