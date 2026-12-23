@@ -143,16 +143,16 @@ describe("ApexInsurance.ClaimForm", () => {
         expect(mapWindow.claimLocation).toMatchObject({ [name]: value, address: "Shed 7, Sydney" });
     });
 
-    test("a new address without coordinates reaches the map", async () => {
+    test.each([[null, null], [-33.8611, null], [null, 151.2087]])("a new address reaches a map without a pin (%p, %p)", async (latitude, longitude) => {
         const mapWindow = {};
-        const { executionContext, formContext } = openClaim({ new_incidentlocation: null, new_incidentlatitude: null, new_incidentlongitude: null }, mapWindow);
+        const { executionContext, formContext } = openClaim({ new_incidentlocation: null, new_incidentlatitude: latitude, new_incidentlongitude: longitude }, mapWindow);
         claimForm.onLoad(executionContext);
 
         formContext.attributes.new_incidentlocation.value = "1 George St, Sydney";
         formContext.attributes.new_incidentlocation.onChange[0](executionContext);
         await flush();
 
-        expect(mapWindow.claimLocation).toEqual({ latitude: null, longitude: null, address: "1 George St, Sydney" });
+        expect(mapWindow.claimLocation).toEqual({ latitude, longitude, address: "1 George St, Sydney" });
     });
 
     test("a claim that is opened again shows its current address", async () => {

@@ -99,13 +99,16 @@
 </head>
 <body>
     <div id="map"></div>
-    <div id="nodata" role="status">
-        <svg class="nodata-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-            <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
-            <circle cx="12" cy="10" r="3"></circle>
-        </svg>
-        <div id="nodata-title" class="nodata-title">Loading Map</div>
-        <div id="nodata-message" class="nodata-message">This can take a few seconds.</div>
+    <!-- The status region is never hidden itself, so screen readers announce a message that comes back -->
+    <div role="status">
+        <div id="nodata">
+            <svg class="nodata-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
+                <circle cx="12" cy="10" r="3"></circle>
+            </svg>
+            <div id="nodata-title" class="nodata-title">Loading Map</div>
+            <div id="nodata-message" class="nodata-message">This can take a few seconds.</div>
+        </div>
     </div>
 
     <script>
@@ -119,6 +122,7 @@
             var mapError = null;
             var marker = null;
             var popup = null;
+            var centeredPosition = null;
 
             // The message covers the map. Inert takes the covered map away from the keyboard and screen readers too.
             function showMessage(title, text) {
@@ -126,6 +130,7 @@
                 document.getElementById("nodata-message").textContent = text;
                 document.getElementById("nodata").classList.remove("hidden");
                 document.getElementById("map").inert = true;
+                centeredPosition = null;
             }
 
             function showFailure(error) {
@@ -187,7 +192,9 @@
                 var location = window.claimLocation;
                 var position = [location.longitude, location.latitude];
 
-                map.setCamera({ center: position, zoom: 15 });
+                // A new address alone leaves the map where the user has moved it.
+                if (String(position) !== centeredPosition) map.setCamera({ center: position, zoom: 15 });
+                centeredPosition = String(position);
                 marker.setOptions({ position: position });
                 popup.setOptions({
                     position: position,

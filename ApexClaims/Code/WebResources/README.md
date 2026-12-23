@@ -32,7 +32,7 @@ To do it by hand instead:
 3. Navigate to **Solutions** → **DEMOSOLUTION**
 4. When the web resource is already there, open it, choose the new file and click **Save**. Otherwise click **+ New** → **More** → **Web resource** and fill in the fields below. The portal puts the prefix `new_` in front of the name, so enter the name without it
 
-If you imported the managed solution from this repository, DEMOSOLUTION cannot be edited. Use the script, or create your own unmanaged solution, add the three web resources to it with **Add existing** → **More** → **Web resource**, and update them there.
+If you imported the managed solution from this repository, DEMOSOLUTION cannot be edited. Use the script, or create your own unmanaged solution, add the three web resources to it with **Add existing** → **More** → **Web resource**, and update them there. The claim and policy forms in DEMOSOLUTION already have the map and the handlers, so steps 2 and 3 are only needed for another form. To change a form, add its table to your own solution too.
 
 #### Upload HTML Web Resource
 | Field | Value |
@@ -173,7 +173,7 @@ The JavaScript expects the web resource control to be named `WebResource_ClaimLo
 
 ### Map shows "Not On The Map Yet"
 - The claim has an address but no coordinates. The plugin adds them after the save, usually within a minute, so refresh the record
-- If they stay empty, the address was not found, `new_geocodeapiurl` or `new_geocodeapikey` has no value, or the plugin failed: check the address, the two variables, then the claim's system jobs
+- If they stay empty, the address was not found, `new_geocodeapiurl` or `new_geocodeapikey` has no value, or the plugin failed: check the address, the two variables and the claim's system jobs. Afterwards, change the incident location and save, because correcting a variable or the function does not start the lookup again
 - If the claim already has coordinates, check that the latitude and longitude columns are on the form
 
 ### Map shows "Map Not Set Up"
@@ -187,12 +187,13 @@ The JavaScript expects the web resource control to be named `WebResource_ClaimLo
 
 ### Map shows "No Location Set"
 - The claim has neither an address nor coordinates. Enter the incident location, save, and refresh the record after about a minute
-- If it has them, check that the columns for the incident location, latitude and longitude are on the form. They may be hidden
+- If it has them, check that the columns for the incident location, latitude and longitude are on the form. Hidden columns work too
 - If they are on the form, upload the map page and the claim form script again, together, and publish both
 
 ### The pin shows an old address, or a new address at the old position
-- After a change of address, the old coordinates stay on the form until the plugin has replaced them, so the map takes over a new address only together with new coordinates. When the coordinates stay the same, the pin keeps the old address until you open the claim again
-- A claim that is opened, or saved a second time, while the plugin is still working can show the new address at the old position. Refresh the record after about a minute. If it stays, check the claim's system jobs and the geocoding variables
+- After a change of address, the old coordinates stay on the form until the plugin has replaced them and the record is refreshed. Until then, the pin keeps the old address
+- A claim that is opened, or saved a second time, while the plugin is still working can show the new address at the old position
+- Open the claim again after about a minute. A refresh is not enough when the new address has the same coordinates. If the pin is still wrong, check the claim's system jobs, the geocoding variables, and the pre-image of the geocoder's Update step
 
 ### Map not updating when coordinates change
 - Verify OnChange events are configured for both lat and lon fields
