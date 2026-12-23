@@ -14,7 +14,7 @@ Stats/trends endpoints use stub data. Service Bus namespace/topic are demo defau
 | AnalyzeTrends | HTTP |
 | GenerateReport | HTTP |
 
-**Failures:** When the translation fails, the analysis uses the original text, and when OpenAI fails, the reply comes from a template. When any other step fails, the feedback is passed on with the results so far, and the customer gets no reply. When the result cannot be sent, the run fails and Service Bus delivers the feedback again. After the maximum delivery count of the queue, the message goes to the dead-letter queue. Every attempt uses the feedback id as message id, so a topic with duplicate detection drops a result that arrives twice.
+**Failures:** When the translation fails, the analysis uses the original text, and when OpenAI fails, the reply comes from a template. When any other step fails, the feedback is passed on with the results so far, and the customer gets no reply. If the sentiment is missing then, a short list of words decides it, and the priority is Medium. When the result cannot be sent, the run fails and Service Bus delivers the feedback again. After the maximum delivery count of the queue, the message goes to the dead-letter queue. Every attempt uses the feedback id as message id, so a topic with duplicate detection drops a result that arrives twice.
 
 **Report:** The favorability score is the share of positive feedback. The date and the default period follow the time zone of the schedule, Sydney. To use another one, change the schedule, GenerateReport and FetchFeedbackStats.
 
@@ -52,7 +52,7 @@ Stats/trends endpoints use stub data. Service Bus namespace/topic are demo defau
 
 `Code/Infrastructure/arm-template.json` is an export of the demo resource group, for reference only. It has placeholders for the subscription ids, and it does not contain the Service Bus namespace or the settings of the function app.
 
-**Service Bus:** queue `feedback-incoming`, topic `feedback-analyzed` with the subscriptions `all-feedback` (Logic App) and `negative-feedback` (Teams alert). Turn on duplicate detection when you create the topic, because it cannot be turned on later.
+**Service Bus:** queue `feedback-incoming`, topic `feedback-analyzed` with the subscriptions `all-feedback` (Logic App) and `negative-feedback` (flow "Alert Teams on Negative Feedback" in the solution). In `negative-feedback`, replace the default filter, which lets every message through, with the SQL filter `sys.Label = 'Negative'`. Turn on duplicate detection when you create the topic, because it cannot be turned on later.
 
 **Functions:** run this in this folder:
 
