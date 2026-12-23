@@ -102,6 +102,8 @@ pac paportal upload --path Portal
 
 Import the packed control (`Code/PCF/FraudRiskBar/Solutions/bin/Release/Solutions.zip`) before the claims solution, which depends on it. A Release build packs a managed solution, a Debug build an unmanaged one. The claims solution is older than the code in this folder, so update the plugins and web resources after importing it.
 
+Set the behavior of `new_incidentdate` to Time Zone Independent before uploading the portal, because its pages save and show the incident time as it was entered. For claims that were entered in the model-driven app before that change, they show the time in UTC.
+
 ## Documentation
 
 - [Video](https://youtu.be/v14AGGMQdQw)
