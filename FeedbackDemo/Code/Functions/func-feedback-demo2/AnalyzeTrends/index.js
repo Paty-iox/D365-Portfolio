@@ -33,9 +33,6 @@ module.exports = async function (context, req) {
 };
 
 function comparePeriods(currentStats, previousPeriod) {
-    const positiveShare = getPositiveShare(currentStats);
-    const previousShare = getPositiveShare(previousPeriod);
-
     const trends = {
         volumeChange: {
             current: currentStats.totalFeedback,
@@ -44,12 +41,7 @@ function comparePeriods(currentStats, previousPeriod) {
             percentChange: getPercentChange(currentStats.totalFeedback, previousPeriod.totalFeedback),
             trend: getTrend(currentStats.totalFeedback, previousPeriod.totalFeedback, 'increasing', 'decreasing')
         },
-        sentimentChange: {
-            current: positiveShare,
-            previous: previousShare,
-            change: positiveShare === null || previousShare === null ? null : (positiveShare - previousShare).toFixed(2),
-            trend: getTrend(positiveShare, previousShare, 'improving', 'declining')
-        },
+        sentimentChange: compareShares(getPositiveShare(currentStats), getPositiveShare(previousPeriod)),
         alerts: [],
         insights: []
     };
@@ -103,8 +95,8 @@ function comparePeriods(currentStats, previousPeriod) {
         });
     }
 
+    const { current: positiveShare, trend } = trends.sentimentChange;
     if (positiveShare !== null) {
-        const trend = trends.sentimentChange.trend;
         trends.insights.push({
             type: 'success',
             title: 'Sentiment Overview',
@@ -131,8 +123,14 @@ function comparePeriods(currentStats, previousPeriod) {
 }
 
 // Null means that a period had no feedback, so there is nothing to compare.
+function compareShares(current, previous) {
+    if (current === null || previous === null) return { current, previous, change: null, trend: null };
+    // The trend follows the rounded change, so that a change of 0.00 always reads as unchanged.
+    const change = Number((current - previous).toFixed(2));
+    return { current, previous, change: change.toFixed(2), trend: getTrend(change, 0, 'improving', 'declining') };
+}
+
 function getTrend(current, previous, up, down) {
-    if (current === null || previous === null) return null;
     if (current === previous) return 'unchanged';
     return current > previous ? up : down;
 }
@@ -146,8 +144,7 @@ function getPercentChange(current, previous) {
 
 // Taken from the counts. The average confidence is also high when all feedback is negative.
 function getPositiveShare(stats) {
-    if (stats.totalFeedback === 0) return null;
-    return Number((stats.bySentiment.positive / stats.totalFeedback).toFixed(2));
+    return stats.totalFeedback === 0 ? null : stats.bySentiment.positive / stats.totalFeedback;
 }
 
 // For the tests. The demo baseline never starts from zero.

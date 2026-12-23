@@ -19,20 +19,21 @@ async function call(fn, body) {
     return context.res;
 }
 
-/** Returns the executive summary and the volume tile of the HTML report, and the whole text of both reports. */
+/** Returns both reports, the executive summary and the volume tile of the HTML report, and the score for other callers. */
 async function report(stats = {}, volumeChange = { trend: 'increasing', percentChange: '25.0' }) {
     const trends = { volumeChange, alerts: [], insights: [], recommendations: [] };
     const { body } = await call(generateReport, { stats: { ...STATS, ...stats }, trends });
     return read(body);
 }
 
-function read({ htmlReport, teamsSummary }) {
+function read({ htmlReport, teamsSummary, executiveSummary }) {
     const html = htmlReport.slice(htmlReport.indexOf('<body>'));
     const plain = (text) => text.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
     const [, tileClass, tileText] = html.match(/Total Feedback<\/div>\s*<div class="metric-change ?(\w*)">([^<]*)</);
     return {
         html,
         teams: teamsSummary,
+        score: executiveSummary.sentimentScore,
         summary: plain(html.match(/Executive Summary<\/h2>([\s\S]*?)<\/p>/)[1]),
         tile: { class: tileClass, text: tileText.trim() }
     };
@@ -51,9 +52,10 @@ describe('GenerateReport Azure Function', () => {
         [3, 'concerning'],
         [0, 'concerning']
     ])('reads %i positive entries out of 10 as %s', async (positive, label) => {
-        const { summary } = await report({ bySentiment: { positive, neutral: 0, negative: 10 - positive } });
+        const { summary, score } = await report({ bySentiment: { positive, neutral: 0, negative: 10 - positive } });
 
         expect(summary).toContain(`Overall sentiment remains ${label} with a ${positive * 10}% favorability score.`);
+        expect(score).toBe(positive / 10);
     });
 
     test.each([
@@ -70,13 +72,14 @@ describe('GenerateReport Azure Function', () => {
     });
 
     test('reports a day without feedback', async () => {
-        const { html, teams, summary } = await report(NO_FEEDBACK, { trend: 'unchanged', percentChange: '0.0' });
+        const { html, teams, summary, score } = await report(NO_FEEDBACK, { trend: 'unchanged', percentChange: '0.0' });
 
         expect(html + teams).not.toMatch(/NaN|Infinity|null|undefined/);
         expect(summary).toBe('During the reporting period, the organization received 0 customer feedback submissions, ' +
             'representing no change compared to the previous period. No critical cases are pending.');
         expect(html).toContain('Positive: 0 (0%)');
         expect(teams).toContain('- Negative: 0 (0%)');
+        expect(score).toBeNull();
     });
 
     test.each([
@@ -97,12 +100,13 @@ describe('GenerateReport Azure Function', () => {
     test('gives the same share of positive feedback everywhere', async () => {
         const stats = (await call(fetchFeedbackStats, {})).body;
         const trends = (await call(analyzeTrends, { currentStats: stats })).body;
-        const { html, teams, summary } = read((await call(generateReport, { stats, trends })).body);
+        const { html, teams, summary, score } = read((await call(generateReport, { stats, trends })).body);
 
         expect(summary).toContain('with a 60% favorability score');
         expect(html).toContain('Positive: 28 (60%)');
         expect(html).toContain('with 60% positive feedback');
         expect(teams).toContain('- Positive: 28 (60%)');
+        expect(score).toBe(0.6);
     });
 
     test('escapes text from customers', async () => {
