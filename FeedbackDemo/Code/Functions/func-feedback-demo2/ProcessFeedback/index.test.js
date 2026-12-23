@@ -6,10 +6,13 @@ jest.mock('https');
 
 const GERMAN = language('de', 'German');
 
-async function run() {
+// Text Analytics answers with status 200 also when it refuses the text.
+const refusal = (error) => json({ documents: [], errors: [{ id: '1', error }] });
+
+async function run(feedback = FEEDBACK) {
     const context = { log: Object.assign(jest.fn(), { error: jest.fn(), warn: jest.fn() }) };
     // The clock runs for a minute, so every time limit passes.
-    const [{ reason }] = await Promise.allSettled([processFeedback(context, FEEDBACK), jest.advanceTimersByTimeAsync(60000)]);
+    const [{ reason }] = await Promise.allSettled([processFeedback(context, feedback), jest.advanceTimersByTimeAsync(60000)]);
     if (reason) throw reason;
     return context;
 }
@@ -20,6 +23,10 @@ function sentMessages(requests) {
 
 function stages(message) {
     return JSON.parse(message.processingLog).stages.map(({ name, status }) => `${name}: ${status}`);
+}
+
+function stage(message, stageName) {
+    return JSON.parse(message.processingLog).stages.find(({ name }) => name === stageName);
 }
 
 describe('ProcessFeedback Azure Function', () => {
@@ -49,12 +56,15 @@ describe('ProcessFeedback Azure Function', () => {
             sentimentScore: 0.95,
             priority: 'Critical',
             priorityValue: 100000003,
+            keyPhrases: 'parcel',
+            entities: '{"Product":[{"text":"parcel","confidence":0.8,"subcategory":null}]}',
+            entitySummary: 'Products: parcel',
             autoResponse: 'Dear customer,\n\nWe are sorry.'
         });
         expect(messages[0]).not.toHaveProperty('pipelineError');
         expect(stages(messages[0])).toEqual([
             'Language Detection: Success', 'Translation: Skipped', 'Sentiment Analysis: Success',
-            'Entity Extraction: Success', 'Auto-Response Generation: Success'
+            'Key Phrase Extraction: Success', 'Entity Extraction: Success', 'Auto-Response Generation: Success'
         ]);
 
         const { options, body } = requests.at(-1);
@@ -70,6 +80,14 @@ describe('ProcessFeedback Azure Function', () => {
 
         expect(context.log).toHaveBeenCalledWith('Feedback ID:', FEEDBACK.id);
         expect(context.log).toHaveBeenCalledWith('Complete:', FEEDBACK.id, '|', 'Negative', '|', 'Critical');
+    });
+
+    test('keeps a character whole that arrives in parts', async () => {
+        const requests = fakeServices({ language: GERMAN, translation: json([{ translations: [{ text: 'The café was closed.' }] }]) });
+
+        await run();
+
+        expect(sentMessages(requests)[0].translatedText).toBe('The café was closed.');
     });
 
     describe('when the message cannot be sent', () => {
@@ -113,6 +131,17 @@ describe('ProcessFeedback Azure Function', () => {
         });
 
         test.each([
+            ['zh_chs', 'zh-Hans'], ['zh_cht', 'zh-Hant'], ['no', 'nb'], ['tl', 'fil'], ['dgo', 'doi'], ['de', 'de']
+        ])('asks for a translation of feedback in %s with the code %s', async (detected, expected) => {
+            const requests = fakeServices({ language: language(detected, 'Name of the language') });
+
+            await run();
+
+            const { searchParams } = new URL(requests.find(({ service }) => service === 'translation').options.path, 'https://translator.example.com');
+            expect(searchParams.get('from')).toBe(expected);
+        });
+
+        test.each([
             ['refuses the key', { status: 401, body: '{"error":{"code":401000}}' }, 'Translator API returned 401: {"error":{"code":401000}}'],
             ['cannot be reached', { error: 'getaddrinfo ENOTFOUND' }, 'getaddrinfo ENOTFOUND'],
             ['does not answer in time', { silent: true }, 'Translator API did not answer in time'],
@@ -127,19 +156,68 @@ describe('ProcessFeedback Azure Function', () => {
             expect(message).toMatchObject({ originalText: FEEDBACK.feedbackText, translatedText: null, sentimentCategory: 'Negative' });
             expect(message).not.toHaveProperty('pipelineError');
             expect(JSON.parse(message.processingLog)).toMatchObject({
-                successfulStages: 4,
+                totalStages: 6,
+                successfulStages: 5,
                 stages: expect.arrayContaining([expect.objectContaining({ stage: 2, name: 'Translation', status: 'Failed', error: reason })])
             });
             expect(requests.find(({ service }) => service === 'sentiment').body).toContain(FEEDBACK.feedbackText);
         });
+    });
 
-        test('leaves room in the processing log when the translator returns a long error page', async () => {
-            const requests = fakeServices({ language: GERMAN, translation: { status: 502, body: '<html>'.repeat(1000) } });
+    // Dataverse refuses the whole update when one text is longer than its column.
+    describe('results for columns with 2000 characters', () => {
+        const parcels = (count) => Array.from({ length: count }, (_, i) => ({ text: `parcel ${i + 1}`, category: 'Product', confidenceScore: 0.8 }));
+
+        test('leaves room in the processing log when there are many entities', async () => {
+            const requests = fakeServices({ entities: json({ documents: [{ entities: parcels(30) }] }) });
 
             await run();
 
-            // new_processingstages holds 2000 characters
-            expect(sentMessages(requests)[0].processingLog.length).toBeLessThan(1500);
+            const [message] = sentMessages(requests);
+            expect(message.processingLog.length).toBeLessThanOrEqual(2000);
+            expect(stage(message, 'Entity Extraction').result).toEqual({ found: 30, stored: 30 });
+            expect(JSON.parse(message.entities).Product).toHaveLength(30);
+        });
+
+        test('leaves room in the processing log when several requests fail with a long text', async () => {
+            // Every quote takes two characters in the log.
+            const text = '"'.repeat(1000);
+            const requests = fakeServices({
+                language: GERMAN,
+                translation: { status: 502, body: text },
+                keyPhrases: { status: 502, body: text },
+                entities: refusal({ code: 'InternalServerError', message: text })
+            });
+
+            await run();
+
+            expect(sentMessages(requests)[0].processingLog.length).toBeLessThanOrEqual(2000);
+        });
+
+        test('stores as many entities as the column holds', async () => {
+            const requests = fakeServices({ entities: json({ documents: [{ entities: parcels(100) }] }) });
+
+            await run();
+
+            const [message] = sentMessages(requests);
+            const { Product } = JSON.parse(message.entities);
+            expect(message.entities.length).toBeLessThanOrEqual(2000);
+            expect(message.entities.length).toBeGreaterThan(1900);
+            expect(Product.at(-1).text).toBe(`parcel ${Product.length}`);
+            expect(stage(message, 'Entity Extraction').result).toEqual({ found: 100, stored: Product.length });
+        });
+
+        test.each([
+            ['of 2000 characters', 'x'.repeat(2000), 'x'.repeat(2000)],
+            ['of 2001 characters', 'x'.repeat(2001), `${'x'.repeat(1999)}…`],
+            ['with an emoji where it is cut', `${'x'.repeat(1998)}😀😀`, `${'x'.repeat(1998)}…`]
+        ])('analyses all of a translation %s and stores what the column holds', async (_, text, stored) => {
+            const requests = fakeServices({ language: GERMAN, translation: json([{ translations: [{ text }] }]) });
+
+            await run();
+
+            expect(sentMessages(requests)[0].translatedText).toBe(stored);
+            expect(requests.find(({ service }) => service === 'sentiment').body).toContain(text);
         });
     });
 
@@ -169,7 +247,7 @@ describe('ProcessFeedback Azure Function', () => {
             await run();
 
             expect(requests.find(({ service }) => service === 'entities').givenUpAfter).toBe(10000);
-            expect(sentMessages(requests)[0].pipelineError).toBe('Cognitive API did not answer in time');
+            expect(stage(sentMessages(requests)[0], 'Entity Extraction').error).toBe('Cognitive API did not answer in time');
         });
 
         test('leaves a request alone that was answered', async () => {
@@ -192,22 +270,91 @@ describe('ProcessFeedback Azure Function', () => {
             expect(stages(message)).toContain('Pipeline Failure: Failed');
         });
 
-        test.each([['keyPhrases'], ['entities']])('keeps a sentiment that was already found when the %s request fails', async (service) => {
+        test.each([
+            ['Your supervisor was unhelpful', 'Negative'],
+            ['Even the badge looks great', 'Positive'],
+            ['Whatever we asked for, they were useful', 'Positive'],
+            ['The greatest service', 'Positive'],
+            ['A superb box', 'Positive'],
+            ['Superfast delivery', 'Positive'],
+            ['Superior quality', 'Positive'],
+            ['The staff were hateful', 'Negative'],
+            ['It was packed badly', 'Negative']
+        ])('finds the words of the list and their forms in "%s"', async (feedbackText, expected) => {
+            const requests = fakeServices({ sentiment: { status: 503, body: 'down' } });
+
+            await run({ ...FEEDBACK, feedbackText });
+
+            expect(sentMessages(requests)[0].sentimentCategory).toBe(expected);
+        });
+
+        test('looks for the words of the list in the translation', async () => {
+            const requests = fakeServices({
+                language: GERMAN,
+                translation: json([{ translations: [{ text: 'The service was terrible.' }] }]),
+                sentiment: { status: 503, body: 'down' }
+            });
+
+            await run();
+
+            expect(sentMessages(requests)[0].sentimentCategory).toBe('Negative');
+        });
+
+        test.each([
+            ['keyPhrases', 'Key Phrase Extraction'],
+            ['entities', 'Entity Extraction']
+        ])('keeps the sentiment and still replies when the %s request fails', async (service, name) => {
             const requests = fakeServices({ [service]: { status: 503, body: 'down' } });
 
             await run();
 
             const [message] = sentMessages(requests);
-            expect(message).toMatchObject({ sentimentCategory: 'Negative', sentimentScore: 0.95, priority: 'Critical', priorityValue: 100000003, pipelineError: 'Cognitive API returned 503: down' });
-            expect(message).not.toHaveProperty('autoResponse');
-            expect(stages(message).slice(-2)).toEqual(['Sentiment Analysis: Success', 'Pipeline Failure: Failed']);
+            expect(message).toMatchObject({ sentimentCategory: 'Negative', sentimentScore: 0.95, priority: 'Critical', priorityValue: 100000003, autoResponse: 'Dear customer,\n\nWe are sorry.' });
+            expect(message).not.toHaveProperty(service);
+            expect(message).not.toHaveProperty('pipelineError');
+            expect(stage(message, name)).toMatchObject({ status: 'Failed', error: 'Cognitive API returned 503: down' });
+            expect(stages(message).at(-1)).toBe('Auto-Response Generation: Success');
+        });
+
+        test.each([
+            ['language', 'Pipeline Failure'],
+            ['sentiment', 'Pipeline Failure'],
+            ['keyPhrases', 'Key Phrase Extraction'],
+            ['entities', 'Entity Extraction']
+        ])('logs why the text was refused in the %s request', async (service, name) => {
+            const innererror = { code: 'InvalidDocument', message: 'Document text is empty.' };
+            const requests = fakeServices({ [service]: refusal({ code: 'InvalidArgument', message: 'Invalid document in request.', innererror }) });
+
+            await run();
+
+            expect(stage(sentMessages(requests)[0], name)).toMatchObject({ status: 'Failed', error: 'Cognitive API returned an error: Document text is empty.' });
+        });
+
+        test('logs the general message when a refusal has no inner error', async () => {
+            const requests = fakeServices({ sentiment: refusal({ code: 'InternalServerError', message: 'Try again later.' }) });
+
+            await run();
+
+            expect(sentMessages(requests)[0].pipelineError).toBe('Cognitive API returned an error: Try again later.');
+        });
+
+        test.each([
+            ['with the entities', {}, true],
+            ['without the entities when their request fails', { entities: { status: 503, body: 'down' } }, false]
+        ])('asks for a reply %s', async (_, answers, expected) => {
+            const requests = fakeServices(answers);
+
+            await run();
+
+            expect(requests.find(({ service }) => service === 'reply').body.includes('Entities Mentioned')).toBe(expected);
         });
     });
 
     test.each([
         ['is down', { status: 503, body: 'down' }],
         ['does not answer in time', { silent: true }],
-        ['holds the text back', json({ choices: [{ finish_reason: 'content_filter', message: { role: 'assistant' } }] })]
+        ['holds the text back', json({ choices: [{ finish_reason: 'content_filter', message: { role: 'assistant' } }] })],
+        ['returns only blanks', json({ choices: [{ message: { content: ' \n ' } }] })]
     ])('replies with the template when OpenAI %s', async (_, answer) => {
         const requests = fakeServices({ reply: answer });
 

@@ -1,6 +1,7 @@
 // Stands in for the services that ProcessFeedback calls. Only for tests that mock 'https'.
 const { EventEmitter } = require('events');
 const https = require('https');
+const { PassThrough } = require('stream');
 
 const FEEDBACK = {
     id: '11111111-2222-3333-4444-555555555555',
@@ -71,15 +72,17 @@ function fakeServices(changes = {}) {
             if (answer.silent) return;
             if (answer.error) {
                 request.emit('error', new Error(answer.error));
-            } else {
-                const response = Object.assign(new EventEmitter(), { statusCode: answer.status || 200 });
-                onResponse(response);
-                if (answer.trickles) { trickle = setInterval(() => response.emit('data', ' '), 1000); return; }
-                response.emit('data', answer.body);
-                if (answer.breaksOff) response.emit('error', new Error(answer.breaksOff));
-                else response.emit('end');
+                request.emit('close');
+                return;
             }
-            request.emit('close');
+            const response = Object.assign(new PassThrough(), { statusCode: answer.status || 200 });
+            response.on('close', () => request.emit('close'));
+            onResponse(response);
+            if (answer.trickles) { trickle = setInterval(() => response.write(' '), 1000); return; }
+            // Byte by byte, so that a character can arrive in parts
+            for (const byte of Buffer.from(answer.body)) response.write(Buffer.of(byte));
+            if (answer.breaksOff) response.destroy(new Error(answer.breaksOff));
+            else response.end();
         });
         requests.push(request);
         return request;

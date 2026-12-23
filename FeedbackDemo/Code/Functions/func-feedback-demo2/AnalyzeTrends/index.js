@@ -142,7 +142,7 @@ function getPercentChange(current, previous) {
     return ((current - previous) / previous * 100).toFixed(1);
 }
 
-// Taken from the counts. The average confidence is also high when all feedback is negative.
+// The share of positive feedback, from 0 to 1. Null when there was no feedback.
 function getPositiveShare(stats) {
     return stats.totalFeedback === 0 ? null : stats.bySentiment.positive / stats.totalFeedback;
 }
