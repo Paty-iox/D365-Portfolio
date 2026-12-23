@@ -4,15 +4,45 @@
     var config = {
         currentStep: 1,
         totalSteps: 5,
-        claimId: null,
+        claim: { id: null, sentAt: 0 },
+        olderClaimIds: [],
+        isSubmitting: false,
         policyData: null,
+        policyCheck: 0,
+        isCheckingPolicy: false,
         autoSaveInterval: 60000,
         autoSaveTimer: null,
         isDirty: false,
         photos: [],
         docs: [],
-        hasSignature: false
+        removedFiles: { photo: [], doc: [] },
+        hasSignature: false,
+        isSignatureUploaded: false
     };
+
+    var maxFiles = 10;
+    var maxFileSizeMB = 25;
+
+    // The site has 4 minutes to answer a request, and Dataverse 2 minutes to save a record. An older request no longer saves anything.
+    var maxSavingMinutes = 6;
+
+    var policyStatusMap = {
+        1: { label: 'Active', class: 'active' },
+        2: { label: 'Expired', class: 'expired', warning: 'This policy has expired.' },
+        100000001: { label: 'Pending', class: 'pending', warning: 'This policy is not active yet.' },
+        100000002: { label: 'Cancelled', class: 'cancelled', warning: 'This policy is cancelled.' }
+    };
+
+    var damagePhotoType = 100000000;
+    var otherDocumentType = 100000004;
+
+    // Damage photos have their own upload zone, so that type is not offered here
+    var documentTypes = [
+        { value: 100000003, label: 'Police Report' },
+        { value: 100000002, label: 'Receipt' },
+        { value: 100000001, label: 'ID Document' },
+        { value: otherDocumentType, label: 'Other' }
+    ];
 
     var elements = {};
 
@@ -21,7 +51,6 @@
         bindEvents();
         initSignaturePad();
         initFileUpload();
-        console.log('Claim Wizard initialized');
     }
 
     function cacheElements() {
@@ -36,8 +65,8 @@
         elements.policyNumber = document.getElementById('policy-number');
         elements.policySpinner = document.getElementById('policy-spinner');
         elements.policyStatus = document.getElementById('policy-status');
-        elements.policyError = document.getElementById('policy-error');
         elements.policyCard = document.getElementById('policy-card');
+        elements.policyWarning = document.getElementById('policy-warning');
         elements.incidentDate = document.getElementById('incident-date');
         elements.incidentTime = document.getElementById('incident-time');
         elements.claimType = document.getElementById('claim-type');
@@ -64,6 +93,10 @@
             var debounceTimer;
             elements.policyNumber.addEventListener('input', function() {
                 clearTimeout(debounceTimer);
+                resetPolicy();
+                if (!this.value.trim()) return;
+
+                setCheckingPolicy(true);
                 debounceTimer = setTimeout(function() {
                     validatePolicy();
                 }, 500);
@@ -80,7 +113,8 @@
     }
 
     function goToStep(step) {
-        if (step < 1 || step > config.totalSteps) return;
+        // What is being sent must not change on the way
+        if (step < 1 || step > config.totalSteps || config.isSubmitting) return;
 
         config.currentStep = step;
 
@@ -143,6 +177,7 @@
 
     function updateNavigationButtons() {
         elements.btnPrevious.disabled = config.currentStep === 1;
+        elements.btnNext.disabled = config.currentStep === 1 && config.isCheckingPolicy;
 
         if (config.currentStep === config.totalSteps) {
             elements.btnNext.style.display = 'none';
@@ -227,6 +262,12 @@
         }
     }
 
+    function clearError(elementId) {
+        var errorEl = document.getElementById(elementId);
+        errorEl.textContent = '';
+        errorEl.classList.remove('show');
+    }
+
     function clearAllErrors() {
         document.querySelectorAll('.field-error').forEach(function(el) {
             el.textContent = '';
@@ -234,25 +275,30 @@
         });
     }
 
+    // A policy belongs to the number in the box. When the number changes, the policy goes, and so do answers that are still on their way.
+    function resetPolicy() {
+        config.policyData = null;
+        config.policyCheck++;
+        setCheckingPolicy(false);
+        elements.policyCard.style.display = 'none';
+        elements.policyWarning.style.display = 'none';
+        elements.policyStatus.innerHTML = '';
+        elements.policyNumber.classList.remove('valid', 'error');
+        clearError('policy-error');
+    }
+
+    function setCheckingPolicy(isChecking) {
+        config.isCheckingPolicy = isChecking;
+        elements.policySpinner.style.display = isChecking ? 'inline' : 'none';
+        updateNavigationButtons();
+    }
+
     function validatePolicy() {
         var policyNumber = elements.policyNumber.value.trim();
-        if (!policyNumber) {
-            config.policyData = null;
-            elements.policyCard.style.display = 'none';
-            elements.policyError.textContent = '';
-            elements.policyError.classList.remove('show');
-            return;
-        }
-
-        // Clear error and status immediately when starting validation
-        elements.policyError.textContent = '';
-        elements.policyError.classList.remove('show');
-        elements.policySpinner.style.display = 'inline';
-        elements.policyStatus.innerHTML = '';
-
+        var check = config.policyCheck;
         var token = getRequestVerificationToken();
         // Query policy with primary key and _new_customerid_value for lookup (returns formatted name via OData annotation)
-        var apiUrl = '/_api/new_policies?$select=new_policyid,new_policynumber,new_coveragetype,new_coveragelimit,new_deductibleamount,new_effectivestartdate,new_effectiveenddate,_new_customerid_value&$filter=new_policynumber eq \'' + encodeURIComponent(policyNumber) + '\'';
+        var apiUrl = '/_api/new_policies?$select=new_policyid,new_policynumber,statuscode,new_coveragetype,new_coveragelimit,new_deductibleamount,new_effectivestartdate,new_effectiveenddate,_new_customerid_value&$filter=new_policynumber eq \'' + encodeURIComponent(policyNumber.replace(/'/g, "''")) + '\'';
 
         fetch(apiUrl, {
             method: 'GET',
@@ -267,7 +313,8 @@
             return response.json();
         })
         .then(function(result) {
-            elements.policySpinner.style.display = 'none';
+            if (check !== config.policyCheck) return;
+            setCheckingPolicy(false);
 
             if (result.value && result.value.length > 0) {
                 var policy = result.value[0];
@@ -276,27 +323,21 @@
                 elements.policyStatus.innerHTML = '✓';
                 elements.policyStatus.className = 'input-status valid';
                 elements.policyNumber.classList.add('valid');
-                elements.policyNumber.classList.remove('error');
-                // Clear any previous error message
-                elements.policyError.textContent = '';
-                elements.policyError.classList.remove('show');
 
                 if (policy.new_coveragetype) {
                     elements.claimType.value = policy.new_coveragetype;
                 }
             } else {
-                config.policyData = null;
-                elements.policyCard.style.display = 'none';
                 elements.policyStatus.innerHTML = '✕';
                 elements.policyStatus.className = 'input-status invalid';
                 elements.policyNumber.classList.add('error');
-                elements.policyNumber.classList.remove('valid');
                 showError('policy-error', 'Policy not found');
             }
         })
         .catch(function(error) {
+            if (check !== config.policyCheck) return;
             console.error('Policy validation error:', error);
-            elements.policySpinner.style.display = 'none';
+            setCheckingPolicy(false);
             showError('policy-error', 'Unable to validate policy');
         });
     }
@@ -312,9 +353,12 @@
         document.getElementById('policy-deductible').textContent = '$' + formatCurrency(policy.new_deductibleamount || 0);
         document.getElementById('policy-effective-period').textContent = formatDate(policy.new_effectivestartdate) + ' - ' + formatDate(policy.new_effectiveenddate);
 
+        var status = policyStatusMap[policy.statuscode] || { label: 'Unknown', class: '' };
         var statusEl = document.getElementById('policy-card-status');
-        statusEl.textContent = 'Active';
-        statusEl.className = 'policy-card-status active';
+        statusEl.textContent = status.label;
+        statusEl.className = 'policy-card-status ' + status.class;
+        document.getElementById('policy-warning-reason').textContent = status.warning || '';
+        elements.policyWarning.style.display = status.warning ? 'flex' : 'none';
 
         elements.policyCard.style.display = 'block';
     }
@@ -343,21 +387,37 @@
     function handleFiles(files, type) {
         var preview = document.getElementById(type + '-preview');
         var fileArray = type === 'photo' ? config.photos : config.docs;
+        var tooLarge = [];
+        var tooMany = [];
 
         for (var i = 0; i < files.length; i++) {
             var file = files[i];
-            if (fileArray.length >= 10) break;
+            if (file.size > maxFileSizeMB * 1024 * 1024) {
+                tooLarge.push(file.name);
+                continue;
+            }
+            if (fileArray.length >= maxFiles) {
+                tooMany.push(file.name);
+                continue;
+            }
 
-            var fileObj = {
+            var fileObj = takeBackFile(file, type) || {
                 id: 'file_' + Date.now() + '_' + i,
                 file: file,
-                name: file.name
+                name: file.name,
+                type: type === 'photo' ? damagePhotoType : otherDocumentType,
+                record: { id: null, sentAt: 0 },
+                isUploaded: false
             };
             fileArray.push(fileObj);
 
+            var entry = document.createElement('div');
+            entry.className = 'upload-entry';
+            entry.id = 'upload-' + fileObj.id;
+
             var item = document.createElement('div');
             item.className = 'upload-item';
-            item.id = 'upload-' + fileObj.id;
+            entry.appendChild(item);
 
             if (file.type.startsWith('image/')) {
                 var img = document.createElement('img');
@@ -390,17 +450,70 @@
             })(fileObj.id, type);
             item.appendChild(removeBtn);
 
-            preview.appendChild(item);
+            if (type === 'doc') {
+                entry.appendChild(createTypeSelect(fileObj));
+            }
+
+            preview.appendChild(entry);
+        }
+
+        showSkippedFiles(type + '-error', tooLarge, tooMany);
+    }
+
+    function createTypeSelect(fileObj) {
+        var select = document.createElement('select');
+        select.className = 'document-type';
+        select.setAttribute('aria-label', 'Type of ' + fileObj.name);
+        documentTypes.forEach(function(documentType) {
+            var option = document.createElement('option');
+            option.value = documentType.value;
+            option.textContent = documentType.label;
+            select.appendChild(option);
+        });
+        select.value = fileObj.type;
+        select.disabled = fileObj.record.sentAt > 0;
+        select.addEventListener('change', function() {
+            fileObj.type = parseInt(this.value);
+        });
+        return select;
+    }
+
+    function showSkippedFiles(elementId, tooLarge, tooMany) {
+        var messages = [];
+        if (tooLarge.length > 0) {
+            messages.push('Files can have up to ' + maxFileSizeMB + 'MB. Not added: ' + tooLarge.join(', ') + '.');
+        }
+        if (tooMany.length > 0) {
+            messages.push('You can upload up to ' + maxFiles + ' files. Not added: ' + tooMany.join(', ') + '.');
+        }
+
+        if (messages.length > 0) {
+            showError(elementId, messages.join(' '));
+        } else {
+            clearError(elementId);
         }
     }
 
     function removeFile(fileId, type) {
         var fileArray = type === 'photo' ? config.photos : config.docs;
         var index = fileArray.findIndex(function(f) { return f.id === fileId; });
-        if (index > -1) fileArray.splice(index, 1);
+        if (index > -1) config.removedFiles[type].push(fileArray.splice(index, 1)[0]);
 
         var item = document.getElementById('upload-' + fileId);
         if (item) item.remove();
+    }
+
+    // A file that is removed and added again goes on with its record
+    function takeBackFile(file, type) {
+        var removedFiles = config.removedFiles[type];
+        var index = removedFiles.findIndex(function(removed) {
+            return removed.name === file.name && removed.file.size === file.size;
+        });
+        if (index === -1) return null;
+
+        var fileObj = removedFiles.splice(index, 1)[0];
+        fileObj.file = file;
+        return fileObj;
     }
 
     function initSignaturePad() {
@@ -435,7 +548,7 @@
         });
 
         canvas.addEventListener('mousemove', function(e) {
-            if (!isDrawing) return;
+            if (!isDrawing || config.isSubmitting) return;
             var pos = getPos(e);
             ctx.beginPath();
             ctx.moveTo(lastX, lastY);
@@ -444,6 +557,7 @@
             lastX = pos.x;
             lastY = pos.y;
             config.hasSignature = true;
+            config.isSignatureUploaded = false;
         });
 
         canvas.addEventListener('mouseup', function() { isDrawing = false; });
@@ -459,7 +573,7 @@
 
         canvas.addEventListener('touchmove', function(e) {
             e.preventDefault();
-            if (!isDrawing) return;
+            if (!isDrawing || config.isSubmitting) return;
             var pos = getPos(e);
             ctx.beginPath();
             ctx.moveTo(lastX, lastY);
@@ -468,12 +582,15 @@
             lastX = pos.x;
             lastY = pos.y;
             config.hasSignature = true;
+            config.isSignatureUploaded = false;
         });
 
         canvas.addEventListener('touchend', function() { isDrawing = false; });
     }
 
     function clearSignature() {
+        if (config.isSubmitting) return;
+
         var canvas = elements.signaturePad;
         var ctx = canvas.getContext('2d');
         ctx.fillStyle = '#ffffff';
@@ -487,8 +604,8 @@
         var reviewPolicy = document.getElementById('review-policy');
         if (config.policyData) {
             reviewPolicy.innerHTML =
-                '<div class="review-row"><span class="review-label">Policy Number:</span><span class="review-value">' + (config.policyData.new_policynumber || '-') + '</span></div>' +
-                '<div class="review-row"><span class="review-label">Customer:</span><span class="review-value">' + (config.policyData['_new_customerid_value@OData.Community.Display.V1.FormattedValue'] || 'Policy Holder') + '</span></div>' +
+                '<div class="review-row"><span class="review-label">Policy Number:</span><span class="review-value">' + (escapeHtml(config.policyData.new_policynumber) || '-') + '</span></div>' +
+                '<div class="review-row"><span class="review-label">Customer:</span><span class="review-value">' + (escapeHtml(config.policyData['_new_customerid_value@OData.Community.Display.V1.FormattedValue']) || 'Policy Holder') + '</span></div>' +
                 '<div class="review-row"><span class="review-label">Coverage Type:</span><span class="review-value">' + (coverageTypes[config.policyData.new_coveragetype] || '-') + '</span></div>';
         }
 
@@ -512,205 +629,263 @@
     function submitClaim() {
         if (!validateStep(5)) return;
 
+        config.isSubmitting = true;
         elements.btnSubmit.disabled = true;
         elements.btnSubmit.innerHTML = '⟳ Submitting...';
 
         var token = getRequestVerificationToken();
-        var claimId = null;
 
-        // Build claim data
-        var claimData = {
-            'new_incidentdate': elements.incidentDate.value + 'T' + elements.incidentTime.value + ':00Z',
-            'new_claimtype': parseInt(elements.claimType.value),
-            'new_incidentlocation': elements.incidentLocation.value,
-            'new_description': elements.description.value,
-            'new_estimatedamount': parseFloat(elements.estimatedAmount.value),
-            'statuscode': 100000003  // Submitted
-        };
-
-        // Store policy GUID in text field (Power Automate will set the actual lookup)
-        if (config.policyData.new_policyid) {
-            claimData['new_policyidtext'] = config.policyData.new_policyid;
-        }
-
-        // Store customer GUID in text field (Power Automate will set the actual lookup)
-        if (config.policyData._new_customerid_value) {
-            claimData['new_customeridtext'] = config.policyData._new_customerid_value;
-        }
-
-        console.log('Submitting claim data:', JSON.stringify(claimData, null, 2));
-
-        // Step 1: Create the claim
-        fetch('/_api/new_claims', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                '__RequestVerificationToken': token
-            },
-            body: JSON.stringify(claimData)
-        })
-        .then(function(response) {
-            console.log('Response status:', response.status);
-            if (!response.ok) {
-                return response.text().then(function(text) {
-                    console.error('API Error Response:', text);
-                    try {
-                        var err = JSON.parse(text);
-                        throw new Error(err.error ? err.error.message : 'Failed to submit claim');
-                    } catch (e) {
-                        throw new Error(text || 'Failed to submit claim');
-                    }
-                });
-            }
-            // Extract claim ID from OData-EntityId header
-            var entityId = response.headers.get('OData-EntityId');
-            if (entityId) {
-                var match = entityId.match(/\(([^)]+)\)/);
-                if (match) {
-                    claimId = match[1];
-                    console.log('Claim ID:', claimId);
-                }
-            }
-            return response.text();
+        // Each step skips what an earlier click has finished, so a click after a failed upload goes on with the same claim
+        createClaim(token)
+        .then(function() {
+            elements.btnSubmit.innerHTML = '⟳ Uploading signature...';
+            return uploadSignature(token);
         })
         .then(function() {
-            // Step 2: Upload signature if we have a claim ID
-            if (claimId && config.hasSignature) {
-                elements.btnSubmit.innerHTML = '⟳ Uploading signature...';
-                return uploadSignature(claimId, token);
-            }
-            return Promise.resolve();
+            elements.btnSubmit.innerHTML = '⟳ Uploading files...';
+            return uploadAllFiles(token);
         })
         .then(function() {
-            // Step 3: Upload files if we have a claim ID
-            if (claimId && (config.photos.length > 0 || config.docs.length > 0)) {
-                elements.btnSubmit.innerHTML = '⟳ Uploading files...';
-                return uploadAllFiles(claimId, token);
-            }
-            return Promise.resolve();
-        })
-        .then(function() {
-            console.log('Claim and files submitted successfully');
             alert('Your claim has been submitted successfully!');
             window.location.href = '/';
         })
         .catch(function(error) {
             console.error('Claim submission error:', error);
-            alert('Error submitting claim: ' + error.message);
-            elements.btnSubmit.disabled = false;
+            config.isSubmitting = false;
             elements.btnSubmit.innerHTML = '✈ Submit Claim';
+            elements.btnSubmit.disabled = false;
+
+            if (config.claim.id) {
+                alert('Your claim is saved, but the upload is not complete.\n\n' + error.message +
+                    '\n\nClick Submit Claim to send only what is missing. To go on without a file that keeps failing, remove it in the Documents step. The claim may still list its name.');
+            } else if (config.claim.sentAt) {
+                alert('Your claim may be saved already.\n\n' + error.message +
+                    '\n\nClick Submit Claim to go on. A claim that is saved is not sent a second time. If this message keeps coming back, check your claims dashboard before you start again.');
+            } else {
+                alert('Error submitting claim: ' + error.message);
+            }
         });
     }
 
-    function uploadSignature(claimId, token) {
-        var canvas = elements.signaturePad;
-
-        // Convert canvas to blob
-        return new Promise(function(resolve, reject) {
-            canvas.toBlob(function(blob) {
-                if (!blob) {
-                    reject(new Error('Failed to capture signature'));
-                    return;
-                }
-
-                console.log('Uploading signature...');
-
-                // Upload signature to claim's image column
-                fetch('/_api/new_claims(' + claimId + ')/new_digitalsignature', {
-                    method: 'PATCH',
-                    headers: {
-                        'Content-Type': 'application/octet-stream',
-                        '__RequestVerificationToken': token,
-                        'x-ms-file-name': 'signature.png'
-                    },
-                    body: blob
-                })
-                .then(function(response) {
-                    if (!response.ok) {
-                        return response.text().then(function(text) {
-                            console.error('Signature upload error:', text);
-                            reject(new Error('Failed to upload signature'));
-                        });
-                    }
-                    console.log('Signature uploaded successfully');
-                    resolve();
-                })
-                .catch(reject);
-            }, 'image/png');
-        });
-    }
-
-    function uploadAllFiles(claimId, token) {
-        var allFiles = [];
-
-        // Add photos with type 100000000 (Photo)
-        config.photos.forEach(function(photo) {
-            allFiles.push({ file: photo.file, name: photo.name, type: 100000000 });
-        });
-
-        // Add docs with type 100000001 (Document)
-        config.docs.forEach(function(doc) {
-            allFiles.push({ file: doc.file, name: doc.name, type: 100000001 });
-        });
-
-        console.log('Uploading', allFiles.length, 'files');
-
-        // Upload files sequentially
-        return allFiles.reduce(function(promise, fileObj, index) {
-            return promise.then(function() {
-                console.log('Uploading file', index + 1, 'of', allFiles.length, ':', fileObj.name);
-                return uploadSingleFile(claimId, fileObj, token);
-            });
-        }, Promise.resolve());
-    }
-
-    function uploadSingleFile(claimId, fileObj, token) {
-        // Step 1: Create document record
-        var docData = {
-            'new_documentname': fileObj.name,
-            'new_documenttype': fileObj.type,
-            'new_claimidtext': claimId,  // Text field - Power Automate will set actual lookup
-            'new_filesize': fileObj.file.size,  // File size in bytes
-            'new_mimetype': fileObj.file.type   // MIME type (e.g., "image/jpeg")
+    function createClaim(token) {
+        // The lookups are set here, so that the table permissions check the customer and the policy
+        var claimData = {
+            'new_incidentdate': getIncidentDateTime(),
+            'new_claimtype': parseInt(elements.claimType.value),
+            'new_incidentlocation': elements.incidentLocation.value.trim(),
+            'new_description': elements.description.value.trim(),
+            'new_estimatedamount': parseFloat(elements.estimatedAmount.value),
+            'new_Customer@odata.bind': '/contacts(' + config.policyData._new_customerid_value + ')',
+            'new_Policy@odata.bind': '/new_policies(' + config.policyData.new_policyid + ')',
+            'statuscode': 100000003  // Submitted
         };
 
-        var documentId = null;
+        return rememberOlderClaims(claimData, token)
+        .then(function() {
+            return saveRecord(config.claim, '/_api/new_claims', claimData, token, function() {
+                return findClaim(claimData, token);
+            });
+        })
+        .finally(lockClaimFields);
+    }
 
-        return fetch('/_api/new_claimdocuments', {
+    // A claim that is there before the first request is not the one that is sent, even when it has the same values
+    function rememberOlderClaims(claimData, token) {
+        if (config.claim.sentAt) return Promise.resolve();
+
+        return getSimilarClaims(claimData, token)
+        .then(function(claims) {
+            config.olderClaimIds = claims.map(function(claim) { return claim.new_claimid; });
+        });
+    }
+
+    function findClaim(claimData, token) {
+        return getSimilarClaims(claimData, token)
+        .then(function(claims) {
+            var saved = claims.find(function(claim) {
+                return claim.new_description === claimData.new_description && config.olderClaimIds.indexOf(claim.new_claimid) === -1;
+            });
+            return saved && saved.new_claimid;
+        });
+    }
+
+    // The customer's claims for the same policy and incident time. The table permission leaves out the claims of others.
+    function getSimilarClaims(claimData, token) {
+        var filter = '_new_policy_value eq ' + config.policyData.new_policyid + ' and new_incidentdate eq ' + claimData.new_incidentdate +
+            ' and new_claimid ne ' + getUnusedId();
+
+        return getRecords('/_api/new_claims?$select=new_claimid,new_description&$filter=' + encodeURIComponent(filter), token);
+    }
+
+    // The site can answer the same query from its cache for up to 15 minutes. Leaving out an id that no record has makes each query a new one.
+    function getUnusedId() {
+        return '00000000-0000-0000-0000-' + String(Date.now()).slice(-12);
+    }
+
+    // new_incidentdate has to be Time Zone Independent. Dataverse then keeps the date and time as the customer enters them, whatever the Z says.
+    function getIncidentDateTime() {
+        return elements.incidentDate.value + 'T' + elements.incidentTime.value + ':00Z';
+    }
+
+    // A claim that may be saved is not sent with other values, so a change in steps 1 to 3 would be lost without notice
+    function lockClaimFields() {
+        elements.stepPanels.forEach(function(panel) {
+            if (parseInt(panel.getAttribute('data-step')) > 3) return;
+            panel.querySelectorAll('input, select, textarea').forEach(function(field) {
+                field.disabled = config.claim.sentAt > 0;
+            });
+        });
+    }
+
+    // Saves a record once. When an answer gets lost, the site may have saved the record or may still be saving it.
+    // So the next try looks for the record, and sends it again only when the last request can no longer save it.
+    function saveRecord(record, url, data, token, findSavedId) {
+        if (record.id) return Promise.resolve();
+
+        var mayStillBeSaving = Date.now() - record.sentAt < maxSavingMinutes * 60000;
+
+        return (record.sentAt ? findSavedId() : Promise.resolve())
+        .then(function(savedId) {
+            if (savedId) return savedId;
+            if (mayStillBeSaving) throw new Error('The site may still be saving it. Please try again in a few minutes.');
+            return sendRecord(record, url, data, token);
+        })
+        .then(function(id) {
+            record.id = id;
+        });
+    }
+
+    function sendRecord(record, url, data, token) {
+        record.sentAt = Date.now();
+
+        return request(url, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
                 '__RequestVerificationToken': token
             },
-            body: JSON.stringify(docData)
+            body: JSON.stringify(data)
         })
         .then(function(response) {
-            if (!response.ok) {
-                return response.text().then(function(text) {
-                    throw new Error('Failed to create document record: ' + text);
-                });
-            }
-            // Extract document ID from response
-            var entityId = response.headers.get('OData-EntityId');
-            if (entityId) {
-                var match = entityId.match(/\(([^)]+)\)/);
-                if (match) {
-                    documentId = match[1];
-                    console.log('Document record created:', documentId);
-                }
-            }
-            return response.text();
+            if (response.ok) return getCreatedId(response);
+
+            // A refused record is not saved. After a server error that is not certain.
+            if (response.status < 500) record.sentAt = 0;
+            return throwApiError(response, 'The site answered with an error.');
         })
-        .then(function() {
-            if (!documentId) {
-                throw new Error('Could not get document ID');
+        .finally(function() {
+            // The request can reach the site as long as the page waits for the answer
+            if (record.sentAt) record.sentAt = Date.now();
+        });
+    }
+
+    function getRecords(url, token) {
+        return request(url, {
+            headers: {
+                'Accept': 'application/json',
+                '__RequestVerificationToken': token
             }
+        })
+        .then(function(response) {
+            if (!response.ok) return throwApiError(response, 'The site answered with an error.');
+            return response.json().catch(function() {
+                throw new Error('The site answered with an error.');
+            });
+        })
+        .then(function(result) {
+            return result.value;
+        });
+    }
+
+    // Browsers describe a lost connection in words that do not help a customer
+    function request(url, options) {
+        return fetch(url, options).catch(function() {
+            throw new Error('The site did not answer.');
+        });
+    }
+
+    // Power Pages returns the id of a new record in the header entityid, Dataverse its address in OData-EntityId
+    function getCreatedId(response) {
+        var header = response.headers.get('entityid') || response.headers.get('OData-EntityId') || '';
+        var id = /[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/i.exec(header);
+        if (!id) throw new Error('The site did not return the ID of the new record.');
+        return id[0];
+    }
+
+    // The Web API describes an error as { error: { code, message } }. Other answers, such as an HTML page, are not for the customer.
+    function throwApiError(response, fallbackMessage) {
+        return response.text().then(function(text) {
+            var message;
+            try {
+                message = JSON.parse(text).error.message;
+            } catch (e) {
+                message = null;
+            }
+            throw new Error(message || fallbackMessage);
+        });
+    }
+
+    function uploadSignature(token) {
+        if (config.isSignatureUploaded) return Promise.resolve();
+
+        var canvas = elements.signaturePad;
+
+        // Convert canvas to blob
+        return new Promise(function(resolve, reject) {
+            canvas.toBlob(function(blob) {
+                if (blob) {
+                    resolve(blob);
+                } else {
+                    reject(new Error('Failed to capture signature'));
+                }
+            }, 'image/png');
+        })
+        .then(function(blob) {
+            // Upload signature to claim's image column
+            return request('/_api/new_claims(' + config.claim.id + ')/new_digitalsignature', {
+                method: 'PATCH',
+                headers: {
+                    'Content-Type': 'application/octet-stream',
+                    '__RequestVerificationToken': token,
+                    'x-ms-file-name': 'signature.png'
+                },
+                body: blob
+            });
+        })
+        .then(function(response) {
+            if (!response.ok) return throwApiError(response, 'Failed to upload signature');
+            config.isSignatureUploaded = true;
+        })
+        .catch(function(error) {
+            throw new Error('Signature: ' + error.message);
+        });
+    }
+
+    function uploadAllFiles(token) {
+        var missingFiles = config.photos.concat(config.docs).filter(function(fileObj) {
+            return !fileObj.isUploaded;
+        });
+
+        // Upload files sequentially
+        return missingFiles.reduce(function(promise, fileObj) {
+            return promise.then(function() {
+                return uploadSingleFile(fileObj, token).catch(function(error) {
+                    throw new Error(fileObj.name + ': ' + error.message);
+                });
+            });
+        }, Promise.resolve());
+    }
+
+    function uploadSingleFile(fileObj, token) {
+        // Step 1: Create document record
+        return createDocument(fileObj, token)
+        .then(function() {
             // Step 2: Upload file content
             return readFileAsBase64(fileObj.file);
         })
         .then(function(base64Content) {
             // Upload file to the file column
-            return fetch('/_api/new_claimdocuments(' + documentId + ')/new_file', {
+            return request('/_api/new_claimdocuments(' + fileObj.record.id + ')/new_file', {
                 method: 'PATCH',
                 headers: {
                     'Content-Type': 'application/octet-stream',
@@ -721,14 +896,51 @@
             });
         })
         .then(function(response) {
-            if (!response.ok) {
-                return response.text().then(function(text) {
-                    console.error('File upload error:', text);
-                    throw new Error('Failed to upload file content');
-                });
-            }
-            console.log('File uploaded successfully:', fileObj.name);
-            return true;
+            if (!response.ok) return throwApiError(response, 'Failed to upload file content');
+            fileObj.isUploaded = true;
+            document.querySelector('#upload-' + fileObj.id + ' .remove-btn').remove();
+        });
+    }
+
+    function createDocument(fileObj, token) {
+        var docData = {
+            'new_documentname': fileObj.name,
+            'new_documenttype': fileObj.type,
+            'new_Claim@odata.bind': '/new_claims(' + config.claim.id + ')',
+            'new_filesize': fileObj.file.size,  // File size in bytes
+            'new_mimetype': fileObj.file.type   // MIME type (e.g., "image/jpeg")
+        };
+
+        return saveRecord(fileObj.record, '/_api/new_claimdocuments', docData, token, function() {
+            return findDocument(fileObj, token);
+        })
+        .finally(function() {
+            // The type is saved with the record
+            var typeSelect = document.querySelector('#upload-' + fileObj.id + ' .document-type');
+            if (typeSelect) typeSelect.disabled = fileObj.record.sentAt > 0;
+        });
+    }
+
+    // Power Pages has a known issue with OData queries on a table whose permission has a parent, so this is FetchXML
+    function findDocument(fileObj, token) {
+        var fetchXml = '<fetch><entity name="new_claimdocument">' +
+            '<attribute name="new_claimdocumentid" /><attribute name="new_documentname" />' +
+            '<attribute name="new_documenttype" /><attribute name="new_filesize" />' +
+            '<filter><condition attribute="new_claim" operator="eq" value="' + config.claim.id + '" />' +
+            '<condition attribute="new_claimdocumentid" operator="ne" value="' + getUnusedId() + '" /></filter>' +
+            '</entity></fetch>';
+
+        // Files can have the same name, so the records of the others are left out, also those of removed files
+        var otherFiles = config.photos.concat(config.docs, config.removedFiles.photo, config.removedFiles.doc);
+        var otherIds = otherFiles.map(function(other) { return other.record.id; });
+
+        return getRecords('/_api/new_claimdocuments?fetchXml=' + encodeURIComponent(fetchXml), token)
+        .then(function(records) {
+            var saved = records.find(function(record) {
+                return record.new_documentname === fileObj.name && record.new_documenttype === fileObj.type &&
+                    record.new_filesize === fileObj.file.size && otherIds.indexOf(record.new_claimdocumentid) === -1;
+            });
+            return saved && saved.new_claimdocumentid;
         });
     }
 
@@ -786,7 +998,9 @@
 
     function formatDate(dateStr) {
         if (!dateStr) return '-';
-        var date = new Date(dateStr);
+        // new Date() takes a date without a time as midnight in UTC, which is still the day before west of Greenwich
+        var day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+        var date = day ? new Date(day[1], day[2] - 1, day[3]) : new Date(dateStr);
         return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
     }
 

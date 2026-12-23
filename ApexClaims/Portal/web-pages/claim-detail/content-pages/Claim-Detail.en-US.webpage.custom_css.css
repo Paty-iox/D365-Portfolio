@@ -167,6 +167,13 @@
     padding: 16px 20px;
 }
 
+.lookup-error {
+    color: #dc2626;
+    font-size: 13px;
+    font-weight: 500;
+    margin: 0 0 8px 0;
+}
+
 .detail-row {
     display: flex;
     justify-content: space-between;

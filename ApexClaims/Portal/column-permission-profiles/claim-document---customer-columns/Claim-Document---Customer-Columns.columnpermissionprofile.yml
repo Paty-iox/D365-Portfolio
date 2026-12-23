@@ -1,0 +1,8 @@
+adx_allcolumnpermissions:
+- 746610000
+- 746610001
+adx_columnpermissionprofile_webrole:
+- 528fe9d8-1adf-f011-8543-000d3a326d87
+adx_columnpermissionprofileid: ff6a2d23-5803-431f-ae63-de574989db58
+adx_profilename: Claim Document - Customer Columns
+adx_tablename: new_claimdocument

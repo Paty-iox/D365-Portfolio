@@ -226,6 +226,11 @@
     color: #92400e;
 }
 
+.status-fraud-review {
+    background: #ede9fe;
+    color: #5b21b6;
+}
+
 .status-approved {
     background: #d1fae5;
     color: #065f46;

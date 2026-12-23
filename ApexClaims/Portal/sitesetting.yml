@@ -31,6 +31,10 @@
     This value should be in the form of name/value pairs, with name and value separated by a colon, and pairs separated by a semicolon. For example: "Forums:adx_communityforum,adx_communityforumthread,adx_communityforumpost;Blogs:adx_blog,adx_blogpost,adx_blogpostcomment".
   adx_name: search/filters
   adx_sitesettingid: 208236e6-bcfb-4647-86ca-9291fbd624ee
+- adx_name: Webapi/contact/enabled
+  adx_sitesettingid: 20a638bc-81df-f011-8543-000d3a326d87
+  adx_source: 0
+  adx_value: true
 - adx_description: Enables or disables Azure AD as an external identity provider. By default, it is set to true.
   adx_name: Authentication/Registration/AzureADLoginEnabled
   adx_sitesettingid: 2277f75d-24c6-483c-8b54-8c8dfb369186
@@ -38,7 +42,7 @@
 - adx_name: Webapi/new_policy/fields
   adx_sitesettingid: 2706e9e5-19df-f011-8543-000d3a326d87
   adx_source: 0
-  adx_value: new_policynumber,statuscode,new_customerid,new_coveragetype,new_coveragelimit,new_deductibleamount,new_effectivestartdate,new_effectiveenddate
+  adx_value: new_policyid,new_policynumber,statuscode,new_customerid,_new_customerid_value,new_coveragetype,new_coveragelimit,new_deductibleamount,new_effectivestartdate,new_effectiveenddate
 - adx_name: Header/ShowAllProfileNavigationLinks
   adx_sitesettingid: 319b64da-453a-47c5-831c-50582549802f
   adx_value: false
@@ -52,6 +56,10 @@
 - adx_name: Search/IndexNotesAttachments
   adx_sitesettingid: 3fa08d00-2a0b-4bc3-8209-6804aee8f8fb
   adx_value: false
+- adx_name: Webapi/contact/fields
+  adx_sitesettingid: 4e9a67cb-81df-f011-8543-000d3a326d87
+  adx_source: 0
+  adx_value: contactid
 - adx_name: Authentication/OpenAuth/LinkedIn/ConsumerSecret
   adx_sitesettingid: 50a5a92b-9927-41be-81a3-abdde2c68b41
 - adx_name: Authentication/OpenAuth/Microsoft/ClientSecret
@@ -78,7 +86,7 @@
 - adx_name: Webapi/new_claimdocument/fields
   adx_sitesettingid: 6b15980a-1adf-f011-8543-000d3a326d87
   adx_source: 0
-  adx_value: new_documentname,new_claim,new_documenttype
+  adx_value: new_claimdocumentid,new_documentname,new_claim,new_Claim,new_documenttype,new_filesize,new_mimetype,new_file
 - adx_description: Site setting that controls the depth of the webpage hierarchy that’s cloned in a newly-added supported language. Web link sets and content snippets are cloned in the newly-added language when webpages are cloned.
   adx_name: MultiLanguage/MaximumDepthToClone
   adx_sitesettingid: 6bb6d0da-dad1-4341-b43d-3d2aec1e15f6
@@ -124,7 +132,7 @@
 - adx_name: Webapi/new_claim/fields
   adx_sitesettingid: 957655f6-19df-f011-8543-000d3a326d87
   adx_source: 0
-  adx_value: new_claimnumber,new_policy,new_customer,new_claimtype,statuscode,new_incidentdate,new_incidentlocation,new_latitude,new_longitude,new_description,new_estimatedamount
+  adx_value: new_claimid,new_claimnumber,new_policy,new_Policy,_new_policy_value,new_customer,new_Customer,_new_customer_value,new_claimtype,statuscode,new_incidentdate,new_incidentlocation,new_description,new_estimatedamount,new_approvedamount,new_digitalsignature,createdon
 - adx_name: Search/Enabled
   adx_sitesettingid: 9723dc41-fdae-4f43-be67-58184da1ad76
   adx_value: true
@@ -138,7 +146,7 @@
 - adx_name: Webapi/new_claimtimeline/enabled
   adx_sitesettingid: 9ffec918-1adf-f011-8543-000d3a326d87
   adx_source: 0
-  adx_value: true
+  adx_value: false
 - adx_name: Authentication/OpenIdConnect/AzureAD/Caption
   adx_sitesettingid: ab1c48f8-17df-f011-8543-000d3a326d87
   adx_value: Microsoft Entra ID

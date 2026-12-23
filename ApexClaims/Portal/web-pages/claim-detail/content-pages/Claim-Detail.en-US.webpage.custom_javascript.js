@@ -21,10 +21,9 @@
     };
 
     var coverageTypeMap = {
-        100000000: 'Comprehensive',
-        100000001: 'Collision',
-        100000002: 'Liability',
-        100000003: 'Full Coverage'
+        100000000: 'Auto',
+        100000001: 'Home',
+        100000002: 'Commercial'
     };
 
 
@@ -50,36 +49,26 @@
         // Method 1: Standard input
         var tokenInput = document.querySelector('input[name="__RequestVerificationToken"]');
         if (tokenInput && tokenInput.value) {
-            console.log('Token found via input');
             return tokenInput.value;
         }
 
         // Method 2: Try any form's token
         var formToken = document.querySelector('form input[name="__RequestVerificationToken"]');
         if (formToken && formToken.value) {
-            console.log('Token found via form');
             return formToken.value;
         }
 
         // Method 3: Try meta tag
         var metaToken = document.querySelector('meta[name="csrf-token"]');
         if (metaToken && metaToken.content) {
-            console.log('Token found via meta');
             return metaToken.content;
         }
 
-        // Method 4: Try shell object (Power Pages)
-        if (typeof shell !== 'undefined' && shell.getTokenDeferred) {
-            console.log('Shell object found');
-        }
-
-        // Method 5: Check window object
+        // Method 4: Check window object
         if (window.__RequestVerificationToken) {
-            console.log('Token found via window object');
             return window.__RequestVerificationToken;
         }
 
-        console.log('No token found - proceeding without it');
         return '';
     }
 
@@ -99,16 +88,16 @@
     function loadClaimDetails() {
         var token = getRequestVerificationToken();
 
-        // Fetch all claims and filter in JavaScript
-        // Use new_policyidtext (text field) instead of lookup - lookup fields cause 403
-        var apiUrl = '/_api/new_claims?$select=new_claimid,new_claimnumber,new_claimtype,statuscode,new_incidentdate,new_incidentlocation,new_description,new_estimatedamount,new_approvedamount,createdon,new_policyidtext,new_customeridtext&$orderby=createdon desc';
+        // Fetch all claims and filter in JavaScript. The annotation of _new_customer_value holds the name of the customer.
+        var apiUrl = '/_api/new_claims?$select=new_claimid,new_claimnumber,new_claimtype,statuscode,new_incidentdate,new_incidentlocation,new_description,new_estimatedamount,new_approvedamount,createdon,_new_policy_value,_new_customer_value&$orderby=createdon desc';
 
         fetch(apiUrl, {
             method: 'GET',
             credentials: 'same-origin',
             headers: {
                 'Content-Type': 'application/json',
-                '__RequestVerificationToken': token
+                '__RequestVerificationToken': token,
+                'Prefer': 'odata.include-annotations="*"'
             }
         })
         .then(function(response) {
@@ -133,20 +122,10 @@
             }
 
             claimData = data;
-            console.log('Claim data:', data);
 
-            // Load policy details if policy exists (using text field workaround)
-            var policyId = data.new_policyidtext;
-            var customerId = data.new_customeridtext;
-
-            if (policyId) {
-                return loadPolicyDetails(policyId, token).then(function() {
-                    if (customerId) {
-                        return loadCustomerDetails(customerId, token);
-                    }
-                });
-            } else if (customerId) {
-                return loadCustomerDetails(customerId, token);
+            // Load policy details if policy exists
+            if (data._new_policy_value) {
+                return loadPolicyDetails(data._new_policy_value, token);
             }
             return Promise.resolve();
         })
@@ -174,58 +153,26 @@
             }
         })
         .then(function(response) {
-            if (!response.ok) return null;
+            if (!response.ok) {
+                throw new Error('Failed to load policies.');
+            }
             return response.json();
         })
         .then(function(result) {
-            if (result && result.value) {
-                // Find matching policy
-                for (var i = 0; i < result.value.length; i++) {
-                    if (result.value[i].new_policyid === policyId) {
-                        claimData.policyData = result.value[i];
-                        console.log('Policy data:', result.value[i]);
-                        break;
-                    }
+            // Find matching policy
+            var policies = result.value || [];
+            for (var i = 0; i < policies.length; i++) {
+                if (policies[i].new_policyid === policyId) {
+                    claimData.policyData = policies[i];
+                    return;
                 }
             }
-            return Promise.resolve();
+            document.getElementById('policy-not-available').style.display = 'block';
         })
         .catch(function(error) {
+            // The rest of the claim can still be shown
             console.error('Error loading policy:', error);
-            return Promise.resolve();
-        });
-    }
-
-    function loadCustomerDetails(customerId, token) {
-        // Fetch all contacts and filter in JS (Power Pages blocks $filter)
-        var apiUrl = '/_api/contacts?$select=contactid,firstname,lastname';
-
-        return fetch(apiUrl, {
-            method: 'GET',
-            credentials: 'same-origin',
-            headers: {
-                'Content-Type': 'application/json',
-                '__RequestVerificationToken': token
-            }
-        })
-        .then(function(response) {
-            if (!response.ok) return null;
-            return response.json();
-        })
-        .then(function(result) {
-            if (result && result.value) {
-                // Find matching contact
-                for (var i = 0; i < result.value.length; i++) {
-                    if (result.value[i].contactid === customerId) {
-                        claimData.customerData = result.value[i];
-                        console.log('Customer data:', result.value[i]);
-                        break;
-                    }
-                }
-            }
-        })
-        .catch(function(error) {
-            console.error('Error loading customer:', error);
+            document.getElementById('policy-lookup-error').style.display = 'block';
         });
     }
 
@@ -243,15 +190,11 @@
             document.getElementById('deductible').textContent = formatCurrency(policy.new_deductibleamount);
         }
 
-        // Customer Information (from OOTB Contact table)
-        if (claimData.customerData) {
-            var customer = claimData.customerData;
-            var fullName = [customer.firstname, customer.lastname].filter(Boolean).join(' ');
-            document.getElementById('customer-name').textContent = fullName || '-';
-        }
+        // Customer Information
+        document.getElementById('customer-name').textContent = claimData['_new_customer_value@OData.Community.Display.V1.FormattedValue'] || '-';
 
         // Incident Details
-        document.getElementById('incident-date').textContent = formatDateTime(claimData.new_incidentdate);
+        document.getElementById('incident-date').textContent = formatIncidentDate(claimData.new_incidentdate);
         document.getElementById('incident-location').textContent = claimData.new_incidentlocation || '-';
         document.getElementById('claim-type').textContent = typeMap[claimData.new_claimtype] || '-';
         document.getElementById('description').textContent = claimData.new_description || '-';
@@ -281,7 +224,6 @@
     }
 
     function loadSignature() {
-        // Note: Direct GUID access may fail with 403 - signature loading is optional
         var signatureUrl = '/_api/new_claims(' + claimId + ')/new_digitalsignature/$value';
         var token = getRequestVerificationToken();
 
@@ -293,20 +235,21 @@
             }
         })
         .then(function(response) {
-            if (response.ok) {
-                return response.blob();
+            if (!response.ok) {
+                throw new Error('Failed to load signature.');
             }
-            throw new Error('No signature');
+            return response.blob();
         })
         .then(function(blob) {
-            if (blob.size > 0) {
-                var url = URL.createObjectURL(blob);
-                document.getElementById('signature-image').src = url;
-                document.getElementById('signature-section').style.display = 'block';
-            }
+            // The answer is empty when the claim has no signature
+            if (blob.size === 0) return;
+
+            document.getElementById('signature-image').src = URL.createObjectURL(blob);
+            document.getElementById('signature-section').style.display = 'block';
         })
         .catch(function(error) {
-            // No signature uploaded - this is fine
+            console.error('Error loading signature:', error);
+            document.getElementById('signature-lookup-error').style.display = 'block';
         });
     }
 
@@ -320,17 +263,20 @@
         });
     }
 
-    function formatDateTime(dateStr) {
+    // new_incidentdate has to be Time Zone Independent, so the date and time are shown as they are stored
+    function formatIncidentDate(dateStr) {
         if (!dateStr) return '-';
         var date = new Date(dateStr);
         return date.toLocaleDateString('en-US', {
             month: 'short',
             day: 'numeric',
-            year: 'numeric'
+            year: 'numeric',
+            timeZone: 'UTC'
         }) + ' at ' + date.toLocaleTimeString('en-US', {
             hour: 'numeric',
             minute: '2-digit',
-            hour12: true
+            hour12: true,
+            timeZone: 'UTC'
         });
     }
 
