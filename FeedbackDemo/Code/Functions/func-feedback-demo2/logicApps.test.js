@@ -7,6 +7,9 @@ const armTemplate = require('../../Infrastructure/arm-template.json');
 
 jest.mock('https');
 
+// The Windows name of Australia/Sydney
+const SYDNEY = 'AUS Eastern Standard Time';
+
 /** Returns the message that ProcessFeedback sends when the services answer like this. */
 async function processedFeedback(answers) {
     const requests = fakeServices(answers);
@@ -17,6 +20,13 @@ async function processedFeedback(answers) {
 function requireText(value) {
     if (typeof value !== 'string') throw new Error(`The function expects a text and got ${value}`);
     return value;
+}
+
+/** Knows only the time zone and the format of the customer e-mail. */
+function convertFromUtc(value, timeZone, format) {
+    if (timeZone !== SYDNEY || format !== 'MMMM dd, yyyy') throw new Error(`Unknown time zone or format: ${timeZone}, ${format}`);
+    const date = new Date(requireText(value));
+    return new Intl.DateTimeFormat('en-US', { timeZone: 'Australia/Sydney', month: 'long', day: '2-digit', year: 'numeric' }).format(date);
 }
 
 function requireSchema(value, schema) {
@@ -46,7 +56,7 @@ function runFeedbackProcessor(message) {
         replace: (value, from, to) => requireText(value).replaceAll(from, to),
         trim: (value) => requireText(value).trim(),
         concat: (...values) => values.join(''),
-        formatDateTime: requireText,
+        convertFromUtc,
         float: Number,
         encodeURIComponent,
         decodeUriComponent: decodeURIComponent
@@ -133,6 +143,12 @@ describe('Logic App logic-feedback-processor', () => {
 
         expect(emails[0].Body).toContain('>Dear &lt;b&gt;Test&lt;/b&gt; &amp; Co,<br><br>Thank you.<br>');
     });
+
+    test('dates the e-mail in the time zone of Sydney', async () => {
+        const { emails } = runFeedbackProcessor({ ...await processedFeedback(), submittedOn: '2026-12-23T21:00:00Z' });
+
+        expect(emails[0].Body).toContain('<strong>Submitted:</strong> December 24, 2026</p>');
+    });
 });
 
 test.each([
@@ -145,6 +161,5 @@ test.each([
 });
 
 test('the daily report is scheduled in the time zone of GenerateReport and FetchFeedbackStats', () => {
-    // The Windows name of Australia/Sydney
-    expect(dailyAnalytics.triggers.Recurrence.recurrence.timeZone).toBe('AUS Eastern Standard Time');
+    expect(dailyAnalytics.triggers.Recurrence.recurrence.timeZone).toBe(SYDNEY);
 });
