@@ -8,11 +8,12 @@
 
     var statusMap = {
         1: { label: 'Draft', class: 'status-draft' },
-        100000000: { label: 'Submitted', class: 'status-submitted' },
+        2: { label: 'Denied', class: 'status-denied' },
         100000001: { label: 'Under Review', class: 'status-under-review' },
-        100000002: { label: 'Approved', class: 'status-approved' },
-        100000003: { label: 'Denied', class: 'status-denied' },
-        100000004: { label: 'Closed', class: 'status-closed' }
+        100000002: { label: 'Fraud Review', class: 'status-fraud-review' },
+        100000003: { label: 'Submitted', class: 'status-submitted' },
+        100000004: { label: 'Approved', class: 'status-approved' },
+        100000005: { label: 'Closed', class: 'status-closed' }
     };
 
     var typeMap = {
@@ -84,11 +85,12 @@
 
     function updateStats() {
         var total = claims.length;
+        // Submitted, Under Review and Fraud Review
         var open = claims.filter(function(c) {
-            return c.statuscode === 100000000 || c.statuscode === 100000001;
+            return c.statuscode === 100000003 || c.statuscode === 100000001 || c.statuscode === 100000002;
         }).length;
-        var approved = claims.filter(function(c) { return c.statuscode === 100000002; }).length;
-        var denied = claims.filter(function(c) { return c.statuscode === 100000003; }).length;
+        var approved = claims.filter(function(c) { return c.statuscode === 100000004; }).length;
+        var denied = claims.filter(function(c) { return c.statuscode === 2; }).length;
 
         document.getElementById('stat-total').textContent = total;
         document.getElementById('stat-open').textContent = open;
@@ -159,7 +161,8 @@
             var claimNumber = claim.new_claimnumber || 'N/A';
             var claimType = typeMap[claim.new_claimtype] || { label: 'Unknown', class: '' };
             var status = statusMap[claim.statuscode] || { label: 'Unknown', class: '' };
-            var incidentDate = formatDate(claim.new_incidentdate);
+            // new_incidentdate has to be Time Zone Independent, so the day is shown as it is stored
+            var incidentDate = formatDate(claim.new_incidentdate, 'UTC');
             var amount = formatCurrency(claim.new_estimatedamount);
             var createdDate = formatDate(claim.createdon);
 
@@ -176,13 +179,15 @@
         tbody.innerHTML = html;
     }
 
-    function formatDate(dateStr) {
+    // Uses the time zone of the browser when none is given
+    function formatDate(dateStr, timeZone) {
         if (!dateStr) return '-';
         var date = new Date(dateStr);
         return date.toLocaleDateString('en-US', {
             month: 'short',
             day: 'numeric',
-            year: 'numeric'
+            year: 'numeric',
+            timeZone: timeZone
         });
     }
 
