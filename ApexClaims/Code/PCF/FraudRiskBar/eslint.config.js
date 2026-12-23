@@ -1,3 +1,4 @@
+const js = require("@eslint/js");
 const typescriptParser = require("@typescript-eslint/parser");
 const typescriptPlugin = require("@typescript-eslint/eslint-plugin");
 
@@ -26,8 +27,9 @@ module.exports = [
             "@typescript-eslint": typescriptPlugin
         },
         rules: {
-            "no-unused-vars": "off",
-            "@typescript-eslint/no-unused-vars": "warn",
+            ...js.configs.recommended.rules,
+            ...typescriptPlugin.configs.recommended.rules,
+            // TypeScript finds undefined names itself
             "no-undef": "off"
         }
     }

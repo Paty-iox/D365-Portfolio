@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest>
-  <control namespace="ApexInsurance" constructor="FraudRiskBar" version="1.0.7" display-name-key="FraudRiskBar" description-key="FraudRiskBar_Desc" control-type="standard" >
+  <control namespace="ApexInsurance" constructor="FraudRiskBar" version="1.0.8" display-name-key="FraudRiskBar" description-key="FraudRiskBar_Desc" control-type="standard" >
     <external-service-usage enabled="false">
     </external-service-usage>
 
@@ -19,9 +19,5 @@
       <code path="index.ts" order="1"/>
       <css path="RiskBar.css" order="1" />
     </resources>
-
-    <feature-usage>
-      <uses-feature name="Utility" required="true" />
-    </feature-usage>
   </control>
 </manifest>
