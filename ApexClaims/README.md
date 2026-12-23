@@ -9,10 +9,15 @@ Claims processing with fraud scoring, geocoding, and weather lookup.
 |--------|---------|-----------------------------|------------------------------------|
 | ClaimGeocoder | Create/Update on Claim | `new_incidentlocation` | `new_incidentlocation`, `new_incidentlatitude`, `new_incidentlongitude` |
 | ClaimWeather | Create/Update on Claim | `new_incidentlatitude`, `new_incidentlongitude`, `new_incidentdate` | `new_incidentlatitude`, `new_incidentlongitude`, `new_incidentdate`, `new_weatherconditions` |
+| ClaimPortalRules | Create/Update on Claim, Update on Claim Document | `new_digitalsignature` on Claim, `new_file` on Claim Document | none |
+
+.NET Framework 4.8 plugins need Dataverse build 9.2.26092 or later (Message Center post MC1515315).
+
+### Geocoder and weather
 
 Async to avoid ~1-2s API latency blocking saves.
 
-**Registration:** `new_claim`, Post-Operation, Asynchronous. Each Update step needs a pre-image with the name and entity alias `PreImage`. .NET Framework 4.8 plugins need Dataverse build 9.2.26092 or later (Message Center post MC1515315).
+**Registration:** `new_claim`, Post-Operation, Asynchronous. Each Update step needs a pre-image with the name and entity alias `PreImage`.
 
 **No result:** When a location or date is replaced and the lookup finds nothing or fails, the old coordinates or weather are cleared, because they belong to the old location or date. The pre-image shows which values are old, so without it they stay. New values entered in the same save or later are kept. Weather on a claim that had no coordinates or no incident date never counts as old, so it is kept too. When the location is emptied, the coordinates are always cleared.
 
@@ -25,6 +30,23 @@ Async to avoid ~1-2s API latency blocking saves.
 - Coordinates or weather entered or sent again exactly as they were before the change count as old, also when an import sends them with the new location or date. A job clears them when its lookup finds nothing or fails, even one that was still waiting or that Dataverse runs again after a failure.
 - An update that sends the location, coordinates or date again, even unchanged, starts a new lookup, and its result replaces values that were corrected by hand.
 - A save that lands between a job's last read of the claim and its write can leave old values standing or overwrite values just typed.
+
+### Portal rules
+
+ClaimPortalRules checks calls from the claims portal before they are saved. Saves by staff, flows and imports always pass.
+
+- A new claim can only have the status Submitted (100000003). Without a status it becomes a Draft.
+- A stored signature or document file cannot be replaced or removed once its claim or document is 30 minutes old. Until then it can be sent again, for example when the first upload got no clear answer. A first upload is accepted at any time.
+
+**Registration:** three synchronous steps without a pre-image. The Update steps have to run in Pre-Operation, because a plugin in Pre-Validation does not see the upload call that an update belongs to.
+
+| Message | Table | Stage | Filtering columns |
+|---------|-------|-------|-------------------|
+| Create | `new_claim` | Pre-Validation | |
+| Update | `new_claim` | Pre-Operation | `new_digitalsignature` |
+| Update | `new_claimdocument` | Pre-Operation | `new_file` |
+
+If the Plug-in Registration Tool does not offer these filtering columns, leave the filter empty. The plugin checks the column itself.
 
 ## Azure Functions (Node.js)
 
@@ -88,8 +110,9 @@ Run these in this folder:
 # Functions
 (cd Code/AzureFunctions && npm install --omit=dev && func azure functionapp publish <name>)
 
-# Plugins: build, then update the registered assemblies with the Plug-in Registration Tool
-(cd Code/Plugins && dotnet build ClaimGeocoder -c Release && dotnet build ClaimWeather -c Release)
+# Plugins: build, then register or update the assemblies with the Plug-in Registration Tool
+(cd Code/Plugins && dotnet build ClaimGeocoder -c Release && dotnet build ClaimWeather -c Release &&
+  dotnet build ClaimPortalRules -c Release)
 
 # PCF: build the control, copy it into its solution, and pack that
 (cd Code/PCF/FraudRiskBar && npm install && dotnet build FraudRiskBar.pcfproj -c Release &&

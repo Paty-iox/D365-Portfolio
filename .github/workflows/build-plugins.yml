@@ -37,6 +37,9 @@ jobs:
       - name: Build ClaimWeather (Release)
         run: dotnet build ApexClaims/Code/Plugins/ClaimWeather --configuration Release
 
+      - name: Build ClaimPortalRules (Release)
+        run: dotnet build ApexClaims/Code/Plugins/ClaimPortalRules --configuration Release
+
       - name: Build Contoso.VendorRisk.Plugins (Release)
         run: dotnet build ContosoDemo/Code/Contoso.VendorRisk.Plugins --configuration Release
 
@@ -46,6 +49,7 @@ jobs:
           $expected = @{
             'ApexClaims/Code/Plugins/ClaimGeocoder/bin/Release/net48/ClaimGeocoder.dll' = 'ClaimGeocoder 1.0 b1a88f5cdc9fe50f'
             'ApexClaims/Code/Plugins/ClaimWeather/bin/Release/net48/ClaimWeather.dll' = 'ClaimWeather 1.0 795ae7ad2a651281'
+            'ApexClaims/Code/Plugins/ClaimPortalRules/bin/Release/net48/ClaimPortalRules.dll' = 'ClaimPortalRules 1.0 6e506f33adf98798'
             'ContosoDemo/Code/Contoso.VendorRisk.Plugins/bin/Release/net48/Contoso.VendorRisk.Plugins.dll' = 'Contoso.VendorRisk.Plugins 1.0 fcc6f098bf1065ba'
           }
           foreach ($path in $expected.Keys) {
@@ -67,6 +71,13 @@ jobs:
         with:
           name: ClaimWeather
           path: ApexClaims/Code/Plugins/ClaimWeather/bin/Release/net48/ClaimWeather.dll
+          if-no-files-found: error
+
+      - name: Upload ClaimPortalRules artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ClaimPortalRules
+          path: ApexClaims/Code/Plugins/ClaimPortalRules/bin/Release/net48/ClaimPortalRules.dll
           if-no-files-found: error
 
       - name: Upload Contoso.VendorRisk.Plugins artifact
