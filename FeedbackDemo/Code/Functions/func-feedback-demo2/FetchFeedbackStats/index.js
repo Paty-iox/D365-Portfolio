@@ -68,11 +68,13 @@ module.exports = async function (context, req) {
 };
 
 function getYesterday() {
-    const d = new Date();
-    d.setDate(d.getDate() - 1);
+    const d = new Date(getToday());
+    d.setUTCDate(d.getUTCDate() - 1);
     return d.toISOString().split('T')[0];
 }
 
+// The day in the time zone of the schedule in logic-daily-analytics.json, like the date in GenerateReport.
+// Swedish dates are written yyyy-mm-dd.
 function getToday() {
-    return new Date().toISOString().split('T')[0];
+    return new Date().toLocaleDateString('sv-SE', { timeZone: 'Australia/Sydney' });
 }
