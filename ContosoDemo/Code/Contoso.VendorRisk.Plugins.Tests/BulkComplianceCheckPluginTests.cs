@@ -381,11 +381,29 @@ namespace Contoso.VendorRisk.Plugins.Tests
         [Theory]
         [InlineData(true, false)]
         [InlineData(false, true)]
-        public void VendorWithTwoRegistryRecords_IsDebarredWhenOneSaysSo(bool first, bool second)
+        [InlineData(null, true)]
+        public void VendorWithTwoRegistryRecords_IsDebarredWhenOneSaysSo(bool? first, bool? second)
         {
             _dataverse.SetRows("contoso_complianceregistry", Registry("V-1001", debarred: first), Registry("V-1001", debarred: second), Registry("V-1002"));
 
             Assert.Equal(CheckStatus.Fail, Check(Run(), _vendorA, CheckType.Debarment).Status);
+        }
+
+        [Fact]
+        public void HundredVendorsWithTwoRecordsEach_AreAllChecked()
+        {
+            var vendors = Enumerable.Range(1, 100).Select(number => Vendor(Guid.NewGuid(), $"V-{number}")).ToArray();
+            _dataverse.Inputs["VendorIds"] = JsonConvert.SerializeObject(vendors.Select(vendor => vendor.Id));
+            _dataverse.Inputs["CheckTypes"] = "[\"Debarment\",\"ERPStatus\"]";
+            _dataverse.SetRows("contoso_vendor", vendors);
+            _dataverse.SetRows("contoso_erpvendormaster", Enumerable.Range(1, 200).Select(row => Erp($"V-{(row + 1) / 2}", "Active")).ToArray());
+            _dataverse.SetRows("contoso_complianceregistry",
+                Enumerable.Range(1, 200).Select(row => Registry($"V-{(row + 1) / 2}", debarred: row == 200)).ToArray());
+
+            var results = Run();
+
+            Assert.Equal(99, _dataverse.Outputs["PassedCount"]);
+            Assert.Equal(CheckStatus.Fail, Check(results, vendors.Last().Id, CheckType.Debarment).Status);
         }
 
         [Theory]
@@ -536,7 +554,7 @@ namespace Contoso.VendorRisk.Plugins.Tests
             ["contoso_erpstatus"] = status
         };
 
-        private static Entity Registry(string number, int violations = 0, bool debarred = false, string samStatus = "Active") => new Entity("contoso_complianceregistry", Guid.NewGuid())
+        private static Entity Registry(string number, int violations = 0, bool? debarred = false, string samStatus = "Active") => new Entity("contoso_complianceregistry", Guid.NewGuid())
         {
             ["contoso_name"] = number,
             ["contoso_samstatus"] = samStatus,

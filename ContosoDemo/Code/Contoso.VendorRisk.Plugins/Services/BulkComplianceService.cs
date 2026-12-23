@@ -20,6 +20,9 @@ namespace Contoso.VendorRisk.Plugins.Services
 
         private const int BULK_COMPLIANCE_CONFIG_TYPE = 100000001;
 
+        // The data source of the virtual tables returns 100 rows unless it is asked for more, at most 1000. A vendor can have two records
+        private const int VIRTUAL_TABLE_ROWS = 1000;
+
         public BulkComplianceService(IOrganizationService service, ITracingService tracingService, ILogger logger)
         {
             _service = service;
@@ -274,7 +277,8 @@ namespace Contoso.VendorRisk.Plugins.Services
                         {
                             new ConditionExpression("contoso_name", ConditionOperator.In, vendorNumbers.Cast<object>().ToArray())
                         }
-                    }
+                    },
+                    TopCount = VIRTUAL_TABLE_ROWS
                 };
 
                 var entities = _service.RetrieveMultiple(query);
@@ -328,7 +332,8 @@ namespace Contoso.VendorRisk.Plugins.Services
                         {
                             new ConditionExpression("contoso_name", ConditionOperator.In, vendorNumbers.Cast<object>().ToArray())
                         }
-                    }
+                    },
+                    TopCount = VIRTUAL_TABLE_ROWS
                 };
 
                 var entities = _service.RetrieveMultiple(query);
