@@ -22,4 +22,8 @@
   <ItemGroup>
     <ProjectReference Include="..\ContosoErpODataApi\ContosoErpODataApi.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\ContosoErpODataApi\create-vendor-table.sql" Link="create-vendor-table.sql" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>
