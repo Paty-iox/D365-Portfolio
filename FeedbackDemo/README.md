@@ -14,7 +14,7 @@ Stats/trends endpoints use stub data. Service Bus namespace/topic are demo defau
 | AnalyzeTrends | HTTP |
 | GenerateReport | HTTP |
 
-**Failures:** When the translation fails, the analysis uses the original text, and when OpenAI fails, the reply comes from a template. When any other step fails, the feedback is passed on with the results so far, and the customer gets no reply. If the sentiment is missing then, a short list of words decides it, and the priority is Medium. When the result cannot be sent, the run fails and Service Bus delivers the feedback again. After the maximum delivery count of the queue, the message goes to the dead-letter queue. Every attempt uses the feedback id as message id, so a topic with duplicate detection drops a result that arrives twice.
+**Failures:** When the translation fails, the analysis uses the original text. Key phrases or entities that fail are left out. When OpenAI fails, the reply comes from a template. When the language detection or the sentiment analysis fails, a short list of words decides the sentiment, the priority is Medium, and the customer gets no reply. When the result cannot be sent, the run fails and Service Bus delivers the feedback again. After the maximum delivery count of the queue, the message goes to the dead-letter queue. Every attempt uses the feedback id as message id, so a topic with duplicate detection drops a result that arrives twice.
 
 **Report:** The favorability score is the share of positive feedback. The date and the default period follow the time zone of the schedule, Sydney. To use another one, change the schedule, GenerateReport and FetchFeedbackStats.
 

@@ -77,17 +77,31 @@ module.exports = async function (context, mySbMsg) {
         enrichedFeedback.aiConfidence = sentimentResult.confidenceScores;
         processingLog.stages.push({ stage: 3, name: 'Sentiment Analysis', status: 'Success', result: { sentiment: sentimentInfo.label, confidence: confidenceScore, priority: priority }, timestamp: new Date().toISOString() });
 
-        // After the sentiment is stored, so that it stays when this request fails
-        enrichedFeedback.keyPhrases = (await extractKeyPhrases(textToAnalyze, context)).join(', ');
+        // The reply can be written without key phrases and entities, so the run goes on when one of them fails.
+        try {
+            const keyPhrases = await extractKeyPhrases(textToAnalyze, context);
+            enrichedFeedback.keyPhrases = keyPhrases.join(', ');
+            processingLog.stages.push({ stage: 4, name: 'Key Phrase Extraction', status: 'Success', result: { found: keyPhrases.length }, timestamp: new Date().toISOString() });
+        } catch (error) {
+            context.log.warn('Key phrase extraction failed:', error.message);
+            processingLog.stages.push({ stage: 4, name: 'Key Phrase Extraction', status: 'Failed', error: error.message, timestamp: new Date().toISOString() });
+        }
 
-        const entityResult = await extractEntities(textToAnalyze, context);
-        enrichedFeedback.entities = JSON.stringify(entityResult.storedEntities);
-        enrichedFeedback.entitySummary = entityResult.summary;
-        processingLog.stages.push({ stage: 4, name: 'Entity Extraction', status: 'Success', result: { found: entityResult.totalCount, stored: entityResult.storedCount }, timestamp: new Date().toISOString() });
+        let entities;
+        try {
+            const entityResult = await extractEntities(textToAnalyze, context);
+            entities = entityResult.entities;
+            enrichedFeedback.entities = JSON.stringify(entityResult.storedEntities);
+            enrichedFeedback.entitySummary = entityResult.summary;
+            processingLog.stages.push({ stage: 5, name: 'Entity Extraction', status: 'Success', result: { found: entityResult.totalCount, stored: entityResult.storedCount }, timestamp: new Date().toISOString() });
+        } catch (error) {
+            context.log.warn('Entity extraction failed:', error.message);
+            processingLog.stages.push({ stage: 5, name: 'Entity Extraction', status: 'Failed', error: error.message, timestamp: new Date().toISOString() });
+        }
 
-        const autoResponse = await generateAutoResponse(feedback.customerName, textToAnalyze, sentimentInfo.label, entityResult.entities, context);
+        const autoResponse = await generateAutoResponse(feedback.customerName, textToAnalyze, sentimentInfo.label, entities, context);
         enrichedFeedback.autoResponse = autoResponse;
-        processingLog.stages.push({ stage: 5, name: 'Auto-Response Generation', status: 'Success', result: { responseLength: autoResponse.length }, timestamp: new Date().toISOString() });
+        processingLog.stages.push({ stage: 6, name: 'Auto-Response Generation', status: 'Success', result: { responseLength: autoResponse.length }, timestamp: new Date().toISOString() });
 
     } catch (error) {
         context.log.error('Pipeline error:', error);
@@ -107,7 +121,7 @@ module.exports = async function (context, mySbMsg) {
     }
 
     processingLog.endTime = new Date().toISOString();
-    processingLog.totalStages = 5;
+    processingLog.totalStages = 6;
     processingLog.successfulStages = processingLog.stages.filter(s => s.status === 'Success').length;
     enrichedFeedback.processingLog = JSON.stringify(processingLog);
     enrichedFeedback.processedAt = new Date().toISOString();
@@ -236,7 +250,8 @@ Guidelines:
 - Do not make promises you cannot keep
 - Sign off as "Customer Support Team"`;
 
-    const userPrompt = `Customer Name: ${customerName}\nSentiment: ${sentiment}\nTheir Feedback: "${feedbackText}"\nEntities Mentioned: ${JSON.stringify(entities)}\n\nGenerate an appropriate response:`;
+    const entitiesLine = entities ? `\nEntities Mentioned: ${JSON.stringify(entities)}` : '';
+    const userPrompt = `Customer Name: ${customerName}\nSentiment: ${sentiment}\nTheir Feedback: "${feedbackText}"${entitiesLine}\n\nGenerate an appropriate response:`;
 
     const requestBody = JSON.stringify({
         messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: userPrompt }],
@@ -298,8 +313,8 @@ function post(service, url, headers, body, timeout = API_TIMEOUT_MS) {
                 if (res.statusCode >= 200 && res.statusCode < 300) {
                     resolve(data);
                 } else {
-                    // The start is enough. The message also goes into the processing log, which has little room.
-                    reject(new Error(`${service} returned ${res.statusCode}: ${data.slice(0, 200)}`));
+                    // The start is enough. The processing log can get several of these messages and has little room.
+                    reject(new Error(`${service} returned ${res.statusCode}: ${data.slice(0, 150)}`));
                 }
             });
         });
