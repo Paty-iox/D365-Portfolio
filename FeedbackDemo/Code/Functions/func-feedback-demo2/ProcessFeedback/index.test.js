@@ -142,6 +142,19 @@ describe('ProcessFeedback Azure Function', () => {
         });
 
         test.each([
+            ['en', 0.4, 'Already in English'],
+            ['nl', 0.5, 'Language not certain'],
+            ['(Unknown)', 0, 'Language not certain']
+        ])('is skipped for the language %s with the confidence %d, and the log says "%s"', async (code, confidence, reason) => {
+            const requests = fakeServices({ language: language(code, 'Name of the language', confidence) });
+
+            await run();
+
+            expect(requests.map(({ service }) => service)).not.toContain('translation');
+            expect(stage(sentMessages(requests)[0], 'Translation')).toMatchObject({ status: 'Skipped', result: { reason } });
+        });
+
+        test.each([
             ['refuses the key', { status: 401, body: '{"error":{"code":401000}}' }, 'Translator API returned 401: {"error":{"code":401000}}'],
             ['cannot be reached', { error: 'getaddrinfo ENOTFOUND' }, 'getaddrinfo ENOTFOUND'],
             ['does not answer in time', { silent: true }, 'Translator API did not answer in time'],
