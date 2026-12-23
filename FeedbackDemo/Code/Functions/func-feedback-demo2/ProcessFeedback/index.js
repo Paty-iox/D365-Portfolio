@@ -9,6 +9,9 @@ const OPENAI_TIMEOUT_MS = 30000;
 // Dataverse refuses the whole update when one text is longer.
 const COLUMN_LENGTH = 2000;
 
+// The start of an error text is enough. The processing log can get several of them and has little room.
+const ERROR_TEXT_LENGTH = 150;
+
 // TODO: add dead letter queue handling for failed messages
 
 module.exports = async function (context, mySbMsg) {
@@ -137,8 +140,7 @@ async function detectLanguage(text, context) {
     const url = `${endpoint}/text/analytics/v3.1/languages`;
     const requestBody = JSON.stringify({ documents: [{ id: '1', text: text }] });
 
-    const result = await makeCognitiveRequest(url, apiKey, requestBody, context);
-    const doc = result.documents[0];
+    const doc = await makeCognitiveRequest(url, apiKey, requestBody, context);
     const primaryLanguage = doc.detectedLanguage;
 
     return {
@@ -168,8 +170,7 @@ async function analyzeSentiment(text, context) {
     const apiKey = process.env.COGNITIVE_KEY;
     const requestBody = JSON.stringify({ documents: [{ id: '1', language: 'en', text: text }] });
 
-    const result = await makeCognitiveRequest(`${endpoint}/text/analytics/v3.1/sentiment`, apiKey, requestBody, context);
-    const doc = result.documents[0];
+    const doc = await makeCognitiveRequest(`${endpoint}/text/analytics/v3.1/sentiment`, apiKey, requestBody, context);
     return { sentiment: doc.sentiment, confidenceScores: doc.confidenceScores };
 }
 
@@ -178,8 +179,8 @@ async function extractKeyPhrases(text, context) {
     const apiKey = process.env.COGNITIVE_KEY;
     const requestBody = JSON.stringify({ documents: [{ id: '1', language: 'en', text: text }] });
 
-    const result = await makeCognitiveRequest(`${endpoint}/text/analytics/v3.1/keyPhrases`, apiKey, requestBody, context);
-    return result.documents[0]?.keyPhrases || [];
+    const doc = await makeCognitiveRequest(`${endpoint}/text/analytics/v3.1/keyPhrases`, apiKey, requestBody, context);
+    return doc.keyPhrases;
 }
 
 async function extractEntities(text, context) {
@@ -188,8 +189,7 @@ async function extractEntities(text, context) {
     const url = `${endpoint}/text/analytics/v3.1/entities/recognition/general`;
     const requestBody = JSON.stringify({ documents: [{ id: '1', language: 'en', text: text }] });
 
-    const result = await makeCognitiveRequest(url, apiKey, requestBody, context);
-    const doc = result.documents[0];
+    const doc = await makeCognitiveRequest(url, apiKey, requestBody, context);
 
     const groupedEntities = groupByCategory(doc.entities);
 
@@ -280,8 +280,16 @@ function generateTemplateResponse(customerName, sentiment) {
     return templates[sentiment] || templates['Neutral'];
 }
 
+// Returns the result for the one document of a request. The status is 200 also when the document was refused.
 async function makeCognitiveRequest(url, apiKey, body, context) {
-    return JSON.parse(await post('Cognitive API', url, { 'Ocp-Apim-Subscription-Key': apiKey }, body));
+    const { documents, errors } = JSON.parse(await post('Cognitive API', url, { 'Ocp-Apim-Subscription-Key': apiKey }, body));
+    if (documents.length === 0) {
+        const { error } = errors[0];
+        // The inner error is more precise, but not always there.
+        const { message } = error.innererror || error;
+        throw new Error(`Cognitive API returned an error: ${shorten(message, ERROR_TEXT_LENGTH)}`);
+    }
+    return documents[0];
 }
 
 async function makeTranslatorRequest(url, apiKey, body, region, context) {
@@ -313,8 +321,7 @@ function post(service, url, headers, body, timeout = API_TIMEOUT_MS) {
                 if (res.statusCode >= 200 && res.statusCode < 300) {
                     resolve(data);
                 } else {
-                    // The start is enough. The processing log can get several of these messages and has little room.
-                    reject(new Error(`${service} returned ${res.statusCode}: ${data.slice(0, 150)}`));
+                    reject(new Error(`${service} returned ${res.statusCode}: ${shorten(data, ERROR_TEXT_LENGTH)}`));
                 }
             });
         });
