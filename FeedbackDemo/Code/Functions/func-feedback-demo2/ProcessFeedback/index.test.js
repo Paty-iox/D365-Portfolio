@@ -118,6 +118,24 @@ describe('ProcessFeedback Azure Function', () => {
         });
     });
 
+    describe('when there is no text', () => {
+        test.each([['is missing', undefined], ['is null', null], ['is a number', 5]])('fails the run before the first request when it %s', async (_, feedbackText) => {
+            const requests = fakeServices();
+
+            await expect(run(JSON.stringify({ ...FEEDBACK, feedbackText }))).rejects.toThrow('The message has no text in feedbackText');
+
+            expect(requests).toEqual([]);
+        });
+
+        test('sends feedback with an empty text to the topic', async () => {
+            const requests = fakeServices({ language: refusal({ code: 'InvalidArgument', message: 'Document text is empty.' }) });
+
+            await run({ ...FEEDBACK, feedbackText: '' });
+
+            expect(sentMessages(requests)).toEqual([expect.objectContaining({ feedbackText: '', sentimentCategory: 'Neutral', priority: 'Medium' })]);
+        });
+    });
+
     describe('translation', () => {
         test('analyses the translation of feedback in another language', async () => {
             const requests = fakeServices({ language: GERMAN });
@@ -142,6 +160,19 @@ describe('ProcessFeedback Azure Function', () => {
         });
 
         test.each([
+            ['en', 0.4, 'Already in English'],
+            ['nl', 0.5, 'Language not certain'],
+            ['(Unknown)', 0, 'Language not certain']
+        ])('is skipped for the language %s with the confidence %d, and the log says "%s"', async (code, confidence, reason) => {
+            const requests = fakeServices({ language: language(code, 'Name of the language', confidence) });
+
+            await run();
+
+            expect(requests.map(({ service }) => service)).not.toContain('translation');
+            expect(stage(sentMessages(requests)[0], 'Translation')).toMatchObject({ status: 'Skipped', result: { reason } });
+        });
+
+        test.each([
             ['refuses the key', { status: 401, body: '{"error":{"code":401000}}' }, 'Translator API returned 401: {"error":{"code":401000}}'],
             ['cannot be reached', { error: 'getaddrinfo ENOTFOUND' }, 'getaddrinfo ENOTFOUND'],
             ['does not answer in time', { silent: true }, 'Translator API did not answer in time'],
@@ -161,6 +192,103 @@ describe('ProcessFeedback Azure Function', () => {
                 stages: expect.arrayContaining([expect.objectContaining({ stage: 2, name: 'Translation', status: 'Failed', error: reason })])
             });
             expect(requests.find(({ service }) => service === 'sentiment').body).toContain(FEEDBACK.feedbackText);
+        });
+    });
+
+    // Text Analytics refuses a text in a language that the feature does not support.
+    describe('language of the analysed text', () => {
+        const documents = (requests) => ['sentiment', 'keyPhrases', 'entities']
+            .map((name) => JSON.parse(requests.find(({ service }) => service === name).body).documents[0]);
+
+        test('is English for a translation', async () => {
+            const requests = fakeServices({ language: GERMAN });
+
+            await run();
+
+            expect(documents(requests)).toEqual(Array(3).fill({ id: '1', language: 'en', text: 'The parcel came late.' }));
+        });
+
+        test.each([
+            ['de', 'de', 'de'],
+            ['zh_chs', 'zh-hans', 'zh-hans'],
+            ['zh_cht', 'zh-hant', 'zh-hant'],
+            ['kmr', 'ku', 'ku'],
+            ['tl', 'fil', 'en'],
+            ['be', 'be', 'en'],
+            ['mt', 'en', 'en']
+        ])('for %s without a translation is %s for the sentiment and the key phrases, and %s for the entities', async (detected, expected, expectedForEntities) => {
+            const requests = fakeServices({ language: language(detected, 'Name of the language'), translation: { status: 503, body: 'down' } });
+
+            await run();
+
+            expect(documents(requests)).toEqual([expected, expected, expectedForEntities].map((code) => ({ id: '1', language: code, text: FEEDBACK.feedbackText })));
+        });
+
+        test.each([['nl', 0.5, 'nl'], ['(Unknown)', 0, 'en']])('for %s with the confidence %d is %s', async (detected, confidence, expected) => {
+            const requests = fakeServices({ language: language(detected, 'Name of the language', confidence) });
+
+            await run();
+
+            expect(documents(requests).map((document) => document.language)).toEqual([expected, expected, expected]);
+        });
+    });
+
+    describe('rating', () => {
+        const CATEGORIES = { Positive: 100000000, Neutral: 100000001, Negative: 100000002 };
+        const PRIORITIES = { Low: 100000000, Medium: 100000001, High: 100000002, Critical: 100000003 };
+        const TEMPLATES = { Positive: 'your wonderful feedback', Neutral: 'taking the time to share your feedback', Negative: 'bringing this to our attention' };
+
+        const sentiment = (name, positive, negative) => {
+            const neutral = Number((1 - positive - negative).toFixed(2));
+            return json({ documents: [{ sentiment: name, confidenceScores: { positive, neutral, negative } }] });
+        };
+
+        test.each([
+            ['positive', 0.81, 0.1, 'Positive', 0.81, 'Low'],
+            ['positive', 0.8, 0.1, 'Positive', 0.8, 'Medium'],
+            ['neutral', 0.1, 0.1, 'Neutral', 0.8, 'Medium'],
+            ['negative', 0.1, 0.7, 'Negative', 0.7, 'High'],
+            ['negative', 0.1, 0.71, 'Negative', 0.71, 'Critical'],
+            ['mixed', 0.47, 0.52, 'Negative', 0.52, 'High'],
+            ['mixed', 0.52, 0.47, 'Positive', 0.52, 'Medium'],
+            ['mixed', 0.5, 0.5, 'Negative', 0.5, 'High'],
+            ['mixed', 0.1, 0.85, 'Negative', 0.85, 'High'],
+            ['mixed', 0.85, 0.1, 'Positive', 0.85, 'Medium']
+        ])('of %s feedback with the scores %d positive and %d negative is %s, %d, %s', async (name, positive, negative, category, score, priority) => {
+            const requests = fakeServices({ sentiment: sentiment(name, positive, negative) });
+
+            await run();
+
+            expect(sentMessages(requests)).toEqual([expect.objectContaining({
+                sentimentCategory: category, sentimentCategoryValue: CATEGORIES[category], sentimentScore: score,
+                priority, priorityValue: PRIORITIES[priority]
+            })]);
+            // The subscription for the alert reads the label.
+            expect(JSON.parse(requests.at(-1).options.headers.BrokerProperties).Label).toBe(category);
+        });
+
+        test.each([
+            ['positive', 0.8, 0.1, 'Positive'],
+            ['neutral', 0.1, 0.1, 'Neutral'],
+            ['negative', 0.1, 0.8, 'Negative'],
+            ['mixed', 0.52, 0.47, 'Neutral'],
+            ['mixed', 0.47, 0.52, 'Negative']
+        ])('of %s feedback with the scores %d positive and %d negative leads to the %s reply', async (name, positive, negative, reply) => {
+            const requests = fakeServices({ sentiment: sentiment(name, positive, negative), reply: { status: 503, body: 'down' } });
+
+            await run();
+
+            // OpenAI is asked for the same reply as the template that replaces it.
+            expect(requests.find(({ service }) => service === 'reply').body).toContain(`Sentiment: ${reply}`);
+            expect(sentMessages(requests)[0].autoResponse).toContain(TEMPLATES[reply]);
+        });
+
+        test.each([['mixed', true], ['negative', false]])('of %s feedback has mixed: %s in the processing log', async (name, mixed) => {
+            const requests = fakeServices({ sentiment: sentiment(name, 0.1, 0.7) });
+
+            await run();
+
+            expect(stage(sentMessages(requests)[0], 'Sentiment Analysis').result).toEqual({ sentiment: 'Negative', mixed, confidence: 0.7, priority: 'High' });
         });
     });
 
@@ -279,8 +407,32 @@ describe('ProcessFeedback Azure Function', () => {
             ['Superfast delivery', 'Positive'],
             ['Superior quality', 'Positive'],
             ['The staff were hateful', 'Negative'],
-            ['It was packed badly', 'Negative']
-        ])('finds the words of the list and their forms in "%s"', async (feedbackText, expected) => {
+            ['It was packed badly', 'Negative'],
+            ['The delivery was terribly slow', 'Negative'],
+            ['The service was disappointing', 'Negative'],
+            ['I was greatly disappointed', 'Negative'],
+            ['We greatly appreciate the quick answer', 'Positive'],
+            ['Such a frustrating call', 'Negative'],
+            ['I want to speak to your superior about this', 'Neutral'],
+            ['The staff were not helpful', 'Negative'],
+            ['The answer wasn’t very useful', 'Negative'],
+            ["It isn't as great as it looks", 'Negative'],
+            ['The staff were not terribly helpful', 'Negative'],
+            ['There was no useful answer', 'Negative'],
+            ['The app is no longer useful', 'Negative'],
+            ['They were not only helpful but also quick', 'Positive'],
+            ['Any problems? No\nGreat service', 'Positive'],
+            ["I couldn't love it more", 'Positive'],
+            ['The staff have never been so helpful', 'Positive'],
+            ['I have never been so disappointed', 'Negative'],
+            ['It should not be so frustrating', 'Negative'],
+            ['Oh no awful service', 'Negative'],
+            ['The food was not bad', 'Neutral'],
+            ['You won’t be disappointed', 'Neutral'],
+            ['It was not at all disappointing', 'Neutral'],
+            ['No frustration at all, great support', 'Positive'],
+            ['The food did not disappoint', 'Neutral']
+        ])('the word list rates "%s" as %s', async (feedbackText, expected) => {
             const requests = fakeServices({ sentiment: { status: 503, body: 'down' } });
 
             await run({ ...FEEDBACK, feedbackText });
