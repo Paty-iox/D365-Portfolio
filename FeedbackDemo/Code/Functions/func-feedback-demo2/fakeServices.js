@@ -34,8 +34,8 @@ function json(body) {
     return { status: 200, body: JSON.stringify(body) };
 }
 
-function language(code, name) {
-    return json({ documents: [{ detectedLanguage: { iso6391Name: code, name, confidenceScore: 0.99 } }] });
+function language(code, name, confidenceScore = 0.99) {
+    return json({ documents: [{ detectedLanguage: { iso6391Name: code, name, confidenceScore } }] });
 }
 
 // Angry feedback in English
