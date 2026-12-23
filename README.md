@@ -47,7 +47,7 @@ Vendor risk management with multi-factor scoring, compliance tracking, and ERP i
 | Component | Technology |
 |-----------|------------|
 | Plugins | C# .NET Framework 4.8 |
-| Azure Functions | .NET 8 Isolated (OData v4) |
+| Azure Functions | .NET 10 Isolated (OData v4) |
 | Cloud Flows | Power Automate (6 flows, 4 of them for Copilot) |
 | Desktop Flow | Power Automate Desktop (RPA) |
 | UI | Model-driven App, Canvas App |
@@ -93,7 +93,8 @@ D365-Portfolio/
 │   ├── Code/
 │   │   ├── Contoso.VendorRisk.Plugins/
 │   │   ├── Contoso.VendorRisk.Plugins.Tests/
-│   │   └── ContosoErpODataApi/
+│   │   ├── ContosoErpODataApi/
+│   │   └── ContosoErpODataApi.Tests/
 │   ├── Documentation/
 │   ├── Infrastructure/
 │   └── Solutions/
@@ -122,7 +123,7 @@ D365-Portfolio/
 
 **AI/ML:** LangChain, ChromaDB, FlashRank, OpenAI API, Ollama
 
-**Dev:** C# .NET Framework 4.8, .NET 8 Isolated, TypeScript/React, JavaScript, Python, OData v4, pac CLI
+**Dev:** C# .NET Framework 4.8, .NET 10 Isolated, TypeScript/React, JavaScript, Python, OData v4, pac CLI
 
 ## Author
 
