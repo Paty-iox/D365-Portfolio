@@ -1,6 +1,10 @@
 // Generates HTML report and Teams message from stats and trends data
 // Called by the daily analytics Logic App
 
+// The time zone of the schedule in logic-daily-analytics.json (AUS Eastern Standard Time).
+// Azure runs in UTC, where it is still the day before when the report is made at 8:00.
+const REPORT_TIME_ZONE = 'Australia/Sydney';
+
 // Escape HTML to prevent XSS
 function escapeHtml(str) {
     if (!str) return '';
@@ -10,6 +14,13 @@ function escapeHtml(str) {
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
+}
+
+// AnalyzeTrends gives no percentage when the previous period had no feedback
+function describeVolumeChange({ trend, percentChange }) {
+    if (trend === 'unchanged') return 'no change compared to the previous period';
+    if (percentChange === null) return 'an increase from zero in the previous period';
+    return `a ${Math.abs(percentChange)}% ${trend === 'increasing' ? 'increase' : 'decrease'} compared to the previous period`;
 }
 
 module.exports = async function (context, req) {
@@ -24,12 +35,21 @@ module.exports = async function (context, req) {
     }
 
     const reportDate = new Date().toLocaleDateString('en-US', {
-        weekday: 'long', year: 'numeric', month: 'long', day: 'numeric'
+        timeZone: REPORT_TIME_ZONE, weekday: 'long', year: 'numeric', month: 'long', day: 'numeric'
     }).replace(',', '');
 
     const footerDate = new Date().toLocaleDateString('en-US', {
-        year: 'numeric', month: 'long', day: 'numeric'
+        timeZone: REPORT_TIME_ZONE, year: 'numeric', month: 'long', day: 'numeric'
     }).replace(',', '');
+
+    const percentOfTotal = (count) => stats.totalFeedback === 0 ? 0 : Math.round(count / stats.totalFeedback * 100);
+
+    // Taken from the counts. The average confidence is also high when all feedback is negative.
+    const favorability = percentOfTotal(stats.bySentiment.positive);
+
+    const { trend, percentChange } = trends.volumeChange;
+    const volumeClass = trend === 'increasing' ? 'positive' : trend === 'decreasing' ? 'negative' : '';
+    const volumeLabel = percentChange === null ? 'from 0' : `${trend === 'increasing' ? '+' : ''}${percentChange}%`;
 
     // HTML report for email
     const htmlReport = `
@@ -254,9 +274,8 @@ module.exports = async function (context, req) {
             <h2>Executive Summary</h2>
             <p>
                 During the reporting period, the organization received <strong>${stats.totalFeedback} customer feedback submissions</strong>,
-                representing a ${Math.abs(trends.volumeChange.percentChange)}% ${trends.volumeChange.trend === 'increasing' ? 'increase' : 'decrease'}
-                compared to the previous period. Overall sentiment remains ${stats.avgSentimentScore >= 0.7 ? 'positive' : stats.avgSentimentScore >= 0.4 ? 'moderate' : 'concerning'}
-                with a ${(stats.avgSentimentScore * 100).toFixed(0)}% favorability score.
+                representing ${describeVolumeChange(trends.volumeChange)}.
+                ${stats.totalFeedback > 0 ? `Overall sentiment remains ${favorability >= 70 ? 'positive' : favorability >= 40 ? 'moderate' : 'concerning'} with a ${favorability}% favorability score.` : ''}
                 ${stats.byPriority.critical > 0 ? `There are ${stats.byPriority.critical} critical cases requiring immediate attention.` : 'No critical cases are pending.'}
             </p>
         </div>
@@ -265,19 +284,17 @@ module.exports = async function (context, req) {
             <div class="metric">
                 <span class="metric-value">${stats.totalFeedback}</span>
                 <div class="metric-label">Total Feedback</div>
-                <div class="metric-change ${trends.volumeChange.trend === 'increasing' ? 'positive' : 'negative'}">
-                    ${trends.volumeChange.trend === 'increasing' ? '+' : ''}${trends.volumeChange.percentChange}%
-                </div>
+                <div class="metric-change ${volumeClass}">${volumeLabel}</div>
             </div>
             <div class="metric">
                 <span class="metric-value">${stats.bySentiment.positive}</span>
                 <div class="metric-label">Positive</div>
-                <div class="metric-change positive">${(stats.bySentiment.positive/stats.totalFeedback*100).toFixed(0)}%</div>
+                <div class="metric-change positive">${percentOfTotal(stats.bySentiment.positive)}%</div>
             </div>
             <div class="metric">
                 <span class="metric-value">${stats.bySentiment.negative}</span>
                 <div class="metric-label">Negative</div>
-                <div class="metric-change negative">${(stats.bySentiment.negative/stats.totalFeedback*100).toFixed(0)}%</div>
+                <div class="metric-change negative">${percentOfTotal(stats.bySentiment.negative)}%</div>
             </div>
             <div class="metric">
                 <span class="metric-value">${stats.byPriority.critical}</span>
@@ -290,14 +307,14 @@ module.exports = async function (context, req) {
             <h2>Sentiment Distribution</h2>
             <div class="sentiment-container">
                 <div class="sentiment-bar">
-                    <div class="sentiment-positive" style="width: ${(stats.bySentiment.positive/stats.totalFeedback*100).toFixed(0)}%"></div>
-                    <div class="sentiment-neutral" style="width: ${(stats.bySentiment.neutral/stats.totalFeedback*100).toFixed(0)}%"></div>
-                    <div class="sentiment-negative" style="width: ${(stats.bySentiment.negative/stats.totalFeedback*100).toFixed(0)}%"></div>
+                    <div class="sentiment-positive" style="width: ${percentOfTotal(stats.bySentiment.positive)}%"></div>
+                    <div class="sentiment-neutral" style="width: ${percentOfTotal(stats.bySentiment.neutral)}%"></div>
+                    <div class="sentiment-negative" style="width: ${percentOfTotal(stats.bySentiment.negative)}%"></div>
                 </div>
                 <div class="sentiment-legend">
-                    <span>Positive: ${stats.bySentiment.positive} (${(stats.bySentiment.positive/stats.totalFeedback*100).toFixed(0)}%)</span>
-                    <span>Neutral: ${stats.bySentiment.neutral} (${(stats.bySentiment.neutral/stats.totalFeedback*100).toFixed(0)}%)</span>
-                    <span>Negative: ${stats.bySentiment.negative} (${(stats.bySentiment.negative/stats.totalFeedback*100).toFixed(0)}%)</span>
+                    <span>Positive: ${stats.bySentiment.positive} (${percentOfTotal(stats.bySentiment.positive)}%)</span>
+                    <span>Neutral: ${stats.bySentiment.neutral} (${percentOfTotal(stats.bySentiment.neutral)}%)</span>
+                    <span>Negative: ${stats.bySentiment.negative} (${percentOfTotal(stats.bySentiment.negative)}%)</span>
                 </div>
             </div>
         </div>
@@ -374,13 +391,13 @@ ${reportDate}
 
 EXECUTIVE SUMMARY
 
-During the reporting period, the organization received ${stats.totalFeedback} customer feedback submissions, representing a ${Math.abs(trends.volumeChange.percentChange)}% ${trends.volumeChange.trend === 'increasing' ? 'increase' : 'decrease'} compared to the previous period.
+During the reporting period, the organization received ${stats.totalFeedback} customer feedback submissions, representing ${describeVolumeChange(trends.volumeChange)}.
 
 KEY METRICS
 - Total Submissions: ${stats.totalFeedback}
-- Positive: ${stats.bySentiment.positive} (${(stats.bySentiment.positive/stats.totalFeedback*100).toFixed(0)}%)
-- Neutral: ${stats.bySentiment.neutral} (${(stats.bySentiment.neutral/stats.totalFeedback*100).toFixed(0)}%)
-- Negative: ${stats.bySentiment.negative} (${(stats.bySentiment.negative/stats.totalFeedback*100).toFixed(0)}%)
+- Positive: ${stats.bySentiment.positive} (${percentOfTotal(stats.bySentiment.positive)}%)
+- Neutral: ${stats.bySentiment.neutral} (${percentOfTotal(stats.bySentiment.neutral)}%)
+- Negative: ${stats.bySentiment.negative} (${percentOfTotal(stats.bySentiment.negative)}%)
 - Critical Cases Pending: ${stats.byPriority.critical}
 
 ${trends.alerts.length > 0 ? `ITEMS REQUIRING ATTENTION
