@@ -105,7 +105,7 @@ namespace Contoso.VendorRisk.Plugins.Models
 
     public class BulkComplianceConfig : IApiConfig
     {
-        // The registry and ERP queries read one page, and their data source returns 100 rows unless it is asked for more
+        // The virtual tables are read with one query each, which returns at most 1000 rows
         private const int MostVendorsPerCall = 100;
         private const int MaxWarningDays = 3650;
 

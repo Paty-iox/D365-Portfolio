@@ -179,7 +179,8 @@ namespace Contoso.VendorRisk.Plugins.Tests
         [Theory]
         [InlineData(true, false)]
         [InlineData(false, true)]
-        public void VendorWithTwoRegistryRecords_IsDebarredWhenOneSaysSo(bool first, bool second)
+        [InlineData(null, true)]
+        public void VendorWithTwoRegistryRecords_IsDebarredWhenOneSaysSo(bool? first, bool? second)
         {
             _dataverse.SetRows("contoso_complianceregistry", Registry("Active", debarred: first), Registry("Active", debarred: second));
 
@@ -699,7 +700,7 @@ namespace Contoso.VendorRisk.Plugins.Tests
             ["contoso_erpstatus"] = status
         };
 
-        private static Entity Registry(string samStatus, int violations = 0, bool debarred = false, string number = "V-1001") => new Entity("contoso_complianceregistry", Guid.NewGuid())
+        private static Entity Registry(string samStatus, int violations = 0, bool? debarred = false, string number = "V-1001") => new Entity("contoso_complianceregistry", Guid.NewGuid())
         {
             ["contoso_name"] = number,
             ["contoso_samstatus"] = samStatus,

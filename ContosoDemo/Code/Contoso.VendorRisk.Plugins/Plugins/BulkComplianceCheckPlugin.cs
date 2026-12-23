@@ -60,7 +60,7 @@ namespace Contoso.VendorRisk.Plugins.Plugins
             }
             catch (InvalidPluginExecutionException ex)
             {
-                // Without an inner exception it is a refused input, or a failure that is logged already
+                // Without an inner exception it is a refused input, not a failure
                 if (ex.InnerException != null)
                     logger?.LogError(ex.InnerException, "BulkComplianceCheck stopped: {0}", ex.Message);
                 throw;

@@ -42,6 +42,8 @@ namespace Contoso.VendorRisk.Plugins.Tests
                 "contoso_samexpiry contoso_samstatus"
         }.ToDictionary(table => table.Key, table => table.Value.Split(' '));
 
+        private static readonly string[] VirtualTables = { "contoso_erpvendormaster", "contoso_complianceregistry" };
+
         private readonly Mock<IServiceProvider> _provider = new Mock<IServiceProvider>();
         private readonly Dictionary<string, List<Entity>> _rows = new Dictionary<string, List<Entity>>();
         private readonly Dictionary<string, (Exception Error, int Page)> _failures = new Dictionary<string, (Exception, int)>();
@@ -140,8 +142,10 @@ namespace Contoso.VendorRisk.Plugins.Tests
                     ? rows.OrderBy(row => ValueOf(row, order.AttributeName)).ToList()
                     : rows.OrderByDescending(row => ValueOf(row, order.AttributeName)).ToList();
 
-            if (query.TopCount.HasValue)
-                rows = rows.Take(query.TopCount.Value).ToList();
+            // The source of the virtual tables returns 100 rows unless it is asked for more, and does not say that there are others
+            int? top = VirtualTables.Contains(query.EntityName) ? Math.Min(query.TopCount ?? 100, 1000) : query.TopCount;
+            if (top.HasValue)
+                rows = rows.Take(top.Value).ToList();
 
             return new EntityCollection(rows.Skip((page - 1) * PageSize).Take(PageSize).Select(row => Select(row, query.ColumnSet)).ToList())
             {
