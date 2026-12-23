@@ -1,0 +1,17 @@
+- adx_columnname: new_approvedamount
+  adx_columnpermissionid: 976a16e9-d053-498d-9f84-576c29630c57
+  adx_columnpermissionprofileid: dbf7e9c7-5cc3-4f23-ac67-7384499c4605
+  adx_permissions:
+  - 746610001
+- adx_columnname: new_claimnumber
+  adx_columnpermissionid: 5faac264-bd6f-46c6-9548-bfb1c6ff0450
+  adx_columnpermissionprofileid: dbf7e9c7-5cc3-4f23-ac67-7384499c4605
+  adx_permissions:
+  - 746610001
+- adx_columnname: new_digitalsignature
+  adx_columnpermissionid: 78222949-696c-49e9-8ad8-203019fec15a
+  adx_columnpermissionprofileid: dbf7e9c7-5cc3-4f23-ac67-7384499c4605
+  adx_permissions:
+  - 746610000
+  - 746610001
+  - 746610002
