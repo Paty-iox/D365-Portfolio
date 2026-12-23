@@ -127,6 +127,12 @@ describe('Logic App logic-feedback-processor', () => {
 
         expect(stored).toMatchObject({ new_originaltext: FEEDBACK.feedbackText, new_translatedtext: null });
     });
+
+    test('escapes markup in the reply and keeps its line breaks', async () => {
+        const { emails } = runFeedbackProcessor({ ...await processedFeedback(), autoResponse: 'Dear <b>Test</b> & Co,\n\nThank you.' });
+
+        expect(emails[0].Body).toContain('>Dear &lt;b&gt;Test&lt;/b&gt; &amp; Co,<br><br>Thank you.<br>');
+    });
 });
 
 test.each([
