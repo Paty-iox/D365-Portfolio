@@ -23,6 +23,12 @@ if ($LASTEXITCODE -ne 0 -or -not $token) {
     exit 1
 }
 
+$applicationId = az ad sp list --filter "displayName eq '$FunctionAppName' and servicePrincipalType eq 'ManagedIdentity'" --query "[].appId" -o tsv
+if ($LASTEXITCODE -ne 0 -or $applicationId -isnot [string]) {
+    Write-Host "Error: Could not find exactly one managed identity with the name $FunctionAppName in Microsoft Entra ID."
+    exit 1
+}
+
 $connectionString = "Server=tcp:${SqlServerName}.database.windows.net,1433;Database=${DatabaseName};Encrypt=True;TrustServerCertificate=False;"
 
 $connection = New-Object System.Data.SqlClient.SqlConnection
@@ -33,17 +39,26 @@ try {
     $connection.Open()
     Write-Host "Connected to SQL Database"
 
+    $command = $connection.CreateCommand()
+
+    # A function app that was created again has a new identity, so the user of the old one is removed
+    $command.CommandText = @"
+IF EXISTS (SELECT 1 FROM sys.database_principals
+           WHERE name = '${FunctionAppName}' AND CAST(CAST(sid AS varbinary(16)) AS uniqueidentifier) <> @applicationId)
+    DROP USER [${FunctionAppName}];
+"@
+    [void]$command.Parameters.AddWithValue("@applicationId", [guid]$applicationId)
+    [void]$command.ExecuteNonQuery()
+    $command.Parameters.Clear()
+
     # Create user for managed identity. It can exist without the role, so the role is granted every time
-    $sql = @"
+    $command.CommandText = @"
 IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = '${FunctionAppName}')
     CREATE USER [${FunctionAppName}] FROM EXTERNAL PROVIDER;
 
 ALTER ROLE db_datareader ADD MEMBER [${FunctionAppName}];
 "@
-
-    $command = $connection.CreateCommand()
-    $command.CommandText = $sql
-    $command.ExecuteNonQuery()
+    [void]$command.ExecuteNonQuery()
 
     Write-Host "Managed identity user setup complete!"
 }
