@@ -266,7 +266,7 @@ Guidelines:
         const result = await makeOpenAIRequest(url, apiKey, requestBody, context);
         const reply = result.choices[0].message.content;
         // The content filter can hold the text back
-        if (!reply) throw new Error('OpenAI API returned no text');
+        if (!reply?.trim()) throw new Error('OpenAI API returned no text');
         return reply;
     } catch (error) {
         context.log.warn('OpenAI failed:', error.message);

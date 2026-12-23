@@ -353,7 +353,8 @@ describe('ProcessFeedback Azure Function', () => {
     test.each([
         ['is down', { status: 503, body: 'down' }],
         ['does not answer in time', { silent: true }],
-        ['holds the text back', json({ choices: [{ finish_reason: 'content_filter', message: { role: 'assistant' } }] })]
+        ['holds the text back', json({ choices: [{ finish_reason: 'content_filter', message: { role: 'assistant' } }] })],
+        ['returns only blanks', json({ choices: [{ message: { content: ' \n ' } }] })]
     ])('replies with the template when OpenAI %s', async (_, answer) => {
         const requests = fakeServices({ reply: answer });
 
