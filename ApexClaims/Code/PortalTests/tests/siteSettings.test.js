@@ -1,5 +1,5 @@
 const { createWebApi } = require("./fakeWebApi");
-const { openNewClaim } = require("./newClaimPage");
+const { openNewClaim, REPLACEABLE_MINUTES } = require("./newClaimPage");
 const { openPage, until } = require("./portalPage");
 const { NAME, CUSTOMER_ID, OTHER_CUSTOMER_ID, claim, policy } = require("./records");
 const { customerAccess } = require("./trackedSettings");
@@ -89,6 +89,27 @@ describe("the tracked settings let a customer", () => {
 
         expect(api.records.new_claim).toHaveLength(1);
         expect(api.records.new_claimdocument).toHaveLength(1);
+    });
+
+    test("go on with a signature and a file that are stored already and can no longer be replaced", async () => {
+        const { api } = signIn({ claims: [] });
+        const page = await openNewClaim(api);
+        await page.checkPolicy();
+        await page.fillIn();
+        api.canReplace = false;
+        // The answer to every upload that is stored gets lost
+        api.answerInstead = ({ method }, save) => {
+            if (method !== "PATCH") return undefined;
+            const answer = save();
+            if (answer.ok) throw new TypeError("Failed to fetch");
+            return answer;
+        };
+
+        expect(await page.submit()).toContain("Signature: The site did not answer.");
+        page.passMinutes(REPLACEABLE_MINUTES);
+        expect(await page.submit()).toContain("damage.jpg: The site did not answer.");
+        page.passMinutes(REPLACEABLE_MINUTES);
+        expect(await page.submit()).toContain("Already stored earlier, so not replaced: Signature, damage.jpg.");
     });
 
     test("see the own claims on the dashboard, and no others", async () => {
