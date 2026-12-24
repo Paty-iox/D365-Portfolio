@@ -2,13 +2,13 @@ name: Build Plugins
 
 on:
   push:
-    branches: [master]
+    branches: [main]
     paths:
       - 'ApexClaims/Code/Plugins/**'
       - 'ContosoDemo/Code/Contoso.VendorRisk.Plugins/**'
       - '.github/workflows/build-plugins.yml'
   pull_request:
-    branches: [master]
+    branches: [main]
     paths:
       - 'ApexClaims/Code/Plugins/**'
       - 'ContosoDemo/Code/Contoso.VendorRisk.Plugins/**'
