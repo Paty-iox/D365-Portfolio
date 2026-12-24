@@ -18,9 +18,11 @@ Several components use static demo data for portfolio demonstration purposes. Ea
 
 **Production Swap:**
 ```javascript
-// Replace static stats object with Dataverse Web API query:
+// Replace the numbers in the static stats object with Dataverse Web API queries. This one counts the sentiments.
+// from and to: the start of startDate and of endDate in Sydney, as UTC time such as 2026-12-22T13:00:00Z
 const response = await fetch(
     `${process.env.DATAVERSE_URL}/api/data/v9.2/new_customerfeedbacks?$apply=` +
+    `filter(createdon ge ${from} and createdon lt ${to})/` +
     `groupby((new_sentimentcategory),aggregate($count as count))`,
     {
         headers: {
@@ -30,8 +32,14 @@ const response = await fetch(
         }
     }
 );
-const stats = await response.json();
+if (!response.ok) throw new Error(`Dataverse returned ${response.status}`);
+
+const { value } = await response.json();
+const count = (category) => value.find((row) => row.new_sentimentcategory === category)?.count ?? 0;
+const bySentiment = { positive: count(100000000), neutral: count(100000001), negative: count(100000002) };
 ```
+
+AnalyzeTrends and GenerateReport also read `totalFeedback`, `byCategory`, `byPriority`, `byLanguage`, `topKeyPhrases` and `criticalCases`, so fill these as well and keep their names.
 
 **Required Configuration:**
 - `DATAVERSE_URL` - Environment URL (e.g., `https://org.crm.dynamics.com`)
@@ -47,13 +55,15 @@ const stats = await response.json();
 
 **Production Swap:**
 ```javascript
-// Query previous period from Dataverse:
-const previousStart = new Date(currentStats.dateRange.start);
-previousStart.setDate(previousStart.getDate() - 7);
-const previousEnd = new Date(currentStats.dateRange.start);
+// Compare with the period of the same length before the current one:
+const { start, end } = currentStats.dateRange;
+const length = new Date(end) - new Date(start);
+const previousStart = new Date(new Date(start) - length).toISOString().split('T')[0];
 
-const previousPeriod = await fetchStatsForPeriod(previousStart, previousEnd);
+const previousPeriod = await fetchStatsForPeriod(previousStart, start);
 ```
+
+`fetchStatsForPeriod` stands for the queries above. Its result needs `totalFeedback` and `bySentiment`.
 
 ---
 
