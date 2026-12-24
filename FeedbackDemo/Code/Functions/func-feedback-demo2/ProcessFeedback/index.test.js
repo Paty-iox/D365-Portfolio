@@ -1,6 +1,7 @@
 const https = require('https');
 const processFeedback = require('./index');
-const { FEEDBACK, fakeServices, json, language } = require('../fakeServices');
+const template = require('../../../Infrastructure/arm-template.json');
+const { FEEDBACK, fakeServices, json, language, reply } = require('../fakeServices');
 
 jest.mock('https');
 
@@ -11,8 +12,8 @@ const refusal = (error) => json({ documents: [], errors: [{ id: '1', error }] })
 
 async function run(feedback = FEEDBACK) {
     const context = { log: Object.assign(jest.fn(), { error: jest.fn(), warn: jest.fn() }) };
-    // The clock runs for a minute, so every time limit passes.
-    const [{ reason }] = await Promise.allSettled([processFeedback(context, feedback), jest.advanceTimersByTimeAsync(60000)]);
+    // The clock runs for two minutes, so every time limit passes.
+    const [{ reason }] = await Promise.allSettled([processFeedback(context, feedback), jest.advanceTimersByTimeAsync(120000)]);
     if (reason) throw reason;
     return context;
 }
@@ -174,7 +175,8 @@ describe('ProcessFeedback Azure Function', () => {
 
         test.each([
             ['refuses the key', { status: 401, body: '{"error":{"code":401000}}' }, 'Translator API returned 401: {"error":{"code":401000}}'],
-            ['cannot be reached', { error: 'getaddrinfo ENOTFOUND' }, 'getaddrinfo ENOTFOUND'],
+            ['has an unknown address', { error: 'getaddrinfo ENOTFOUND' }, 'getaddrinfo ENOTFOUND'],
+            ['cannot be reached at any address', { error: '', code: 'ECONNREFUSED' }, 'Translator API cannot be reached: ECONNREFUSED'],
             ['does not answer in time', { silent: true }, 'Translator API did not answer in time'],
             ['breaks off its answer', { body: '[{"translations":', breaksOff: 'aborted' }, 'aborted'],
             ['returns something other than JSON', { body: '<html></html>' }, expect.stringContaining('JSON')]
@@ -314,7 +316,8 @@ describe('ProcessFeedback Azure Function', () => {
                 language: GERMAN,
                 translation: { status: 502, body: text },
                 keyPhrases: { status: 502, body: text },
-                entities: refusal({ code: 'InternalServerError', message: text })
+                entities: refusal({ code: 'InternalServerError', message: text }),
+                reply: { error: text }
             });
 
             await run();
@@ -351,7 +354,7 @@ describe('ProcessFeedback Azure Function', () => {
 
     describe('time limits', () => {
         test.each([
-            ['language', 10], ['translation', 10], ['sentiment', 10], ['keyPhrases', 10], ['entities', 10], ['reply', 30]
+            ['language', 10], ['translation', 10], ['sentiment', 10], ['keyPhrases', 10], ['entities', 10], ['reply', 60]
         ])('ends the %s request after %i seconds without an answer, and the feedback still arrives', async (service, seconds) => {
             const requests = fakeServices({ language: GERMAN, [service]: { silent: true } });
 
@@ -502,19 +505,88 @@ describe('ProcessFeedback Azure Function', () => {
         });
     });
 
-    test.each([
-        ['is down', { status: 503, body: 'down' }],
-        ['does not answer in time', { silent: true }],
-        ['holds the text back', json({ choices: [{ finish_reason: 'content_filter', message: { role: 'assistant' } }] })],
-        ['returns only blanks', json({ choices: [{ message: { content: ' \n ' } }] })]
-    ])('replies with the template when OpenAI %s', async (_, answer) => {
-        const requests = fakeServices({ reply: answer });
+    describe('reply', () => {
+        const FROM_TEMPLATE = /^Dear Test Customer,\n\nThank you for bringing this to our attention\./;
+        const replyRequest = (requests) => requests.find(({ service }) => service === 'reply');
 
-        await run();
+        test.each(['https://openai.example.com', 'https://openai.example.com/'])('is requested in a form that current models accept, from %s', async (endpoint) => {
+            const requests = fakeServices();
+            process.env.OPENAI_ENDPOINT = endpoint;
 
-        const [message] = sentMessages(requests);
-        expect(message.autoResponse).toMatch(/^Dear Test Customer,\n\nThank you for bringing this to our attention\./);
-        expect(message).toMatchObject({ sentimentCategory: 'Negative', priority: 'Critical' });
-        expect(message).not.toHaveProperty('pipelineError');
+            await run();
+
+            const { options, body } = replyRequest(requests);
+            expect(options).toMatchObject({ hostname: 'openai.example.com', path: '/openai/v1/chat/completions', method: 'POST', headers: { 'api-key': 'test-key' } });
+            // They refuse max_tokens, and many of them also a temperature.
+            expect(JSON.parse(body)).toEqual({
+                model: 'reply-model',
+                messages: [{ role: 'system', content: expect.any(String) }, { role: 'user', content: expect.stringContaining(FEEDBACK.feedbackText) }],
+                max_completion_tokens: 25000
+            });
+        });
+
+        test('is requested from the deployment in the ARM template when the settings name none', async () => {
+            const requests = fakeServices();
+            delete process.env.OPENAI_DEPLOYMENT;
+
+            await run();
+
+            const deployments = template.resources.filter(({ type }) => type === 'Microsoft.CognitiveServices/accounts/deployments');
+            const { model } = JSON.parse(replyRequest(requests).body);
+            expect(deployments.map(({ name }) => name)).toEqual([expect.stringContaining(`'/${model}'`)]);
+        });
+
+        test('is used when it just fits the column', async () => {
+            const requests = fakeServices({ reply: reply('x'.repeat(2000)) });
+
+            await run();
+
+            const [message] = sentMessages(requests);
+            expect(message.autoResponse).toBe('x'.repeat(2000));
+            expect(stage(message, 'Auto-Response Generation')).toMatchObject({ status: 'Success', result: { responseLength: 2000 } });
+        });
+
+        test.each([
+            ['is down', { status: 503, body: 'down' }, 'OpenAI API returned 503: down'],
+            ['does not answer in time', { silent: true }, 'OpenAI API did not answer in time'],
+            ['holds the text back', reply(undefined, 'content_filter'), 'OpenAI API returned no complete reply (content_filter)'],
+            ['stops in the middle of the text', reply('Dear Test Customer, we are', 'length'), 'OpenAI API returned no complete reply (length)'],
+            ['returns only blanks', reply(' \n '), 'OpenAI API returned no complete reply (stop)'],
+            ['returns more than the column holds', reply('x'.repeat(2001)), 'OpenAI API returned a reply that is too long']
+        ])('comes from the template when OpenAI %s, and the log has the reason', async (_, answer, error) => {
+            const requests = fakeServices({ reply: answer });
+
+            await run();
+
+            const [message] = sentMessages(requests);
+            expect(message.autoResponse).toMatch(FROM_TEMPLATE);
+            expect(stage(message, 'Auto-Response Generation')).toMatchObject({ status: 'Failed', error });
+            expect(JSON.parse(message.processingLog).successfulStages).toBe(4);
+            expect(message).toMatchObject({ sentimentCategory: 'Negative', priority: 'Critical' });
+            expect(message).not.toHaveProperty('pipelineError');
+        });
+
+        test('comes from the template when OPENAI_ENDPOINT is not an address, and the log has the reason', async () => {
+            const requests = fakeServices();
+            process.env.OPENAI_ENDPOINT = 'openai.example.com';
+
+            await run();
+
+            const [message] = sentMessages(requests);
+            expect(message.autoResponse).toMatch(FROM_TEMPLATE);
+            expect(stage(message, 'Auto-Response Generation')).toMatchObject({ status: 'Failed', error: 'Invalid URL' });
+        });
+
+        test.each(['OPENAI_ENDPOINT', 'OPENAI_KEY'])('comes from the template without the setting %s, and the log has the step as skipped', async (setting) => {
+            const requests = fakeServices();
+            delete process.env[setting];
+
+            await run();
+
+            const [message] = sentMessages(requests);
+            expect(replyRequest(requests)).toBeUndefined();
+            expect(message.autoResponse).toMatch(FROM_TEMPLATE);
+            expect(stage(message, 'Auto-Response Generation')).toMatchObject({ status: 'Skipped', result: { reason: 'OpenAI not configured' } });
+        });
     });
 });
