@@ -11,6 +11,8 @@ namespace Contoso.VendorRisk.Plugins.Tests
 {
     public class BulkComplianceCheckPluginTests
     {
+        private const int FailedValidation = 100000001;
+
         private readonly Guid _vendorA = Guid.NewGuid();
         private readonly Guid _vendorB = Guid.NewGuid();
         private readonly FakeDataverse _dataverse = new FakeDataverse();
@@ -298,6 +300,60 @@ namespace Contoso.VendorRisk.Plugins.Tests
             Assert.Equal(CheckStatus.Pass, results.Single(r => r.VendorId == _vendorB).OverallStatus);
         }
 
+        [Theory]
+        [InlineData(200, "1 document(s) that failed validation")]
+        [InlineData(null, "1 document(s) that failed validation")]
+        [InlineData(-1, "1 expired document(s)")]
+        public void DocumentThatFailedValidation_FailsTheVendorWhateverItsExpiryDate(int? daysUntilExpiry, string expectedMessage)
+        {
+            var failed = Document(_vendorA, daysUntilExpiry ?? 0, FailedValidation);
+            if (daysUntilExpiry == null)
+                failed.Attributes.Remove("contoso_expirationdate");
+            _dataverse.SetRows("contoso_compliancerecord", Document(_vendorA, 200), failed, Document(_vendorB, 200));
+
+            var results = Run();
+
+            var check = Check(results, _vendorA, CheckType.DocumentExpiry);
+            Assert.Equal(CheckStatus.Fail, check.Status);
+            Assert.Equal(expectedMessage, check.Message);
+            Assert.Equal(1L, check.Details["currentDocuments"]);
+            Assert.Equal(CheckStatus.Pass, results.Single(r => r.VendorId == _vendorB).OverallStatus);
+        }
+
+        [Fact]
+        public void ExpiredAndFailedDocuments_AreBothNamed()
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Document(_vendorA, -1), Document(_vendorA, 10, FailedValidation), Document(_vendorA, 200, FailedValidation), Document(_vendorB, 200));
+
+            var check = Check(Run(), _vendorA, CheckType.DocumentExpiry);
+
+            Assert.Equal("1 expired document(s), 2 document(s) that failed validation", check.Message);
+            Assert.Equal(2L, check.Details["failedValidationDocuments"]);
+            Assert.Equal(0L, check.Details["expiringSoonDocuments"]);
+        }
+
+        [Theory]
+        [InlineData(100000000)] // Passed
+        [InlineData(100000002)] // Needs Review
+        public void OtherValidationResults_LeaveTheExpiryDateToDecide(int validationResult)
+        {
+            _dataverse.SetRows("contoso_compliancerecord", Document(_vendorA, 200, validationResult), Document(_vendorB, 200));
+
+            Assert.Equal(CheckStatus.Pass, Check(Run(), _vendorA, CheckType.DocumentExpiry).Status);
+        }
+
+        [Fact]
+        public void FailedDocument_NoLongerCountsOnceItIsSuperseded()
+        {
+            var replaced = Document(_vendorA, 200, FailedValidation);
+            replaced["statecode"] = new OptionSetValue(1);
+            replaced["statuscode"] = new OptionSetValue(330650004);
+            _dataverse.SetRows("contoso_compliancerecord", replaced, Document(_vendorA, 200), Document(_vendorB, 200));
+
+            Assert.Equal(CheckStatus.Pass, Check(Run(), _vendorA, CheckType.DocumentExpiry).Status);
+        }
+
         [Fact]
         public void VendorWithoutDocuments_IsAWarning()
         {
@@ -541,10 +597,11 @@ namespace Contoso.VendorRisk.Plugins.Tests
             ["contoso_vendorname"] = "Vendor " + number
         };
 
-        private static Entity Document(Guid vendorId, int daysUntilExpiry) => new Entity("contoso_compliancerecord", Guid.NewGuid())
+        private static Entity Document(Guid vendorId, int daysUntilExpiry, int? validationResult = null) => new Entity("contoso_compliancerecord", Guid.NewGuid())
         {
             ["contoso_vendor"] = new EntityReference("contoso_vendor", vendorId),
             ["contoso_expirationdate"] = DateTime.UtcNow.Date.AddDays(daysUntilExpiry),
+            ["contoso_validationresult"] = validationResult == null ? null : new OptionSetValue(validationResult.Value),
             ["statecode"] = new OptionSetValue(0)
         };
 

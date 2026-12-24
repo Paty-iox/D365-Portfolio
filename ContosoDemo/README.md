@@ -20,6 +20,8 @@ Risk scoring uses configurable weights/thresholds from contoso_apiconfig. Virtua
 
 **Bulk check:** Up to 100 vendors per call. `CheckTypes` takes any of DocumentExpiry, SAMStatus, Debarment, OSHAViolations and ERPStatus, and runs every enabled check when it is left out. The SAM check goes by the status in the registry. It returns the SAM expiry date as well, but does not compare it with today.
 
+**Failed validation:** In both APIs, a document with the validation result Failed never counts as current, whatever its expiry date. It fails the DocumentExpiry check, and raises the risk score as much as an expired document. Both kinds share the maximum deduction `ExpiredDocumentMax`. For an active record with any other result, or none, the expiry date decides. An inactive one counts as expired, unless its status is Superseded. A failed document counts until its record is set to Superseded, so do that once a corrected one has taken its place.
+
 **Two records for one vendor:** A vendor counts as debarred in both APIs when any of its records in the compliance registry says so. Everything else, such as the SAM status or the ERP status, comes from one of its records.
 
 **Settings:** Missing settings use the built-in defaults. Two active API Config records of one type, or a record with settings that cannot be read or used, stop the call with a message that names the problem.

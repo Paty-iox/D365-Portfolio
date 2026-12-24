@@ -53,8 +53,9 @@ namespace Contoso.VendorRisk.Plugins.Services
 
             var complianceData = ComplianceDocuments.CountByVendor(
                 _service, new[] { input.VendorId }, input.AssessmentDate.Date, _config.DocumentExpiryWarningDays ?? 30)[input.VendorId];
-            _tracingService.Trace("Compliance: {0} total, {1} current, {2} expired, {3} missing expiry date",
-                complianceData.TotalDocuments, complianceData.CurrentDocuments, complianceData.ExpiredDocuments, complianceData.MissingExpirationDocuments);
+            _tracingService.Trace("Compliance: {0} total, {1} current, {2} expired, {3} failed validation, {4} missing expiry date",
+                complianceData.TotalDocuments, complianceData.CurrentDocuments, complianceData.ExpiredDocuments,
+                complianceData.FailedValidationDocuments, complianceData.MissingExpirationDocuments);
 
             ERPVendorData erpData = null;
             ComplianceRegistryData registryData = null;
@@ -315,9 +316,13 @@ namespace Contoso.VendorRisk.Plugins.Services
             decimal score = 100m;
             var warningDays = _config.DocumentExpiryWarningDays ?? 30;
 
+            // Expired documents and those that failed validation share one maximum
+            var deductionLeft = _config.Deductions.ExpiredDocumentMax ?? 0;
+
             if (compliance.ExpiredDocuments > 0)
             {
-                var deduction = Math.Min(compliance.ExpiredDocuments * (_config.Deductions.ExpiredDocumentPer ?? 0), _config.Deductions.ExpiredDocumentMax ?? 0);
+                var deduction = Math.Min(compliance.ExpiredDocuments * (_config.Deductions.ExpiredDocumentPer ?? 0), deductionLeft);
+                deductionLeft -= deduction;
                 score -= deduction;
                 factors.Add(new RiskFactor
                 {
@@ -326,6 +331,20 @@ namespace Contoso.VendorRisk.Plugins.Services
                     Impact = "Negative",
                     ScoreImpact = -deduction,
                     Details = $"{compliance.ExpiredDocuments} expired document(s)"
+                });
+            }
+
+            if (compliance.FailedValidationDocuments > 0)
+            {
+                var deduction = Math.Min(compliance.FailedValidationDocuments * (_config.Deductions.ExpiredDocumentPer ?? 0), deductionLeft);
+                score -= deduction;
+                factors.Add(new RiskFactor
+                {
+                    Category = "Compliance",
+                    Factor = "Failed Validation",
+                    Impact = "Negative",
+                    ScoreImpact = -deduction,
+                    Details = $"{compliance.FailedValidationDocuments} document(s) that failed validation"
                 });
             }
 
@@ -785,6 +804,16 @@ namespace Contoso.VendorRisk.Plugins.Services
                         });
                         break;
 
+                    case "Failed Validation":
+                        recommendations.Add(new Recommendation
+                        {
+                            Priority = "High",
+                            Category = "Compliance",
+                            Action = "Check the validation notes, request a corrected document, and set the failed record to Superseded once the corrected one is on file",
+                            Reason = factor.Details
+                        });
+                        break;
+
                     case "Documents Expiring Soon":
                         recommendations.Add(new Recommendation
                         {
@@ -913,7 +942,7 @@ namespace Contoso.VendorRisk.Plugins.Services
                         break;
 
                     case "Completeness":
-                        if (complianceData != null && complianceData.ExpiredDocuments > 0)
+                        if (complianceData != null && complianceData.ExpiredDocuments + complianceData.FailedValidationDocuments > 0)
                         {
                             var ratio = (decimal)complianceData.CurrentDocuments / complianceData.TotalDocuments;
                             if (ratio < 0.5m)
@@ -922,7 +951,9 @@ namespace Contoso.VendorRisk.Plugins.Services
                                 {
                                     Priority = "High",
                                     Category = "Compliance",
-                                    Action = "Urgently request renewal of expired compliance documents",
+                                    Action = complianceData.FailedValidationDocuments > 0
+                                        ? "Urgently request renewed or corrected compliance documents"
+                                        : "Urgently request renewal of expired compliance documents",
                                     Reason = $"Less than 50% of documents are current ({complianceData.CurrentDocuments}/{complianceData.TotalDocuments})"
                                 });
                             }

@@ -91,6 +91,10 @@ namespace Contoso.VendorRisk.Plugins.Models
         public int TotalDocuments { get; set; }
         public int CurrentDocuments { get; set; }
         public int ExpiredDocuments { get; set; }
+
+        /// <summary>Documents that have not expired, but failed validation</summary>
+        public int FailedValidationDocuments { get; set; }
+
         public int ExpiringSoonDocuments { get; set; }
         public int MissingRequiredDocuments { get; set; }
         /// <summary>
