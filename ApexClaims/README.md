@@ -111,7 +111,7 @@ Run these in this folder:
 
 ```bash
 # Functions
-(cd Code/AzureFunctions && npm install --omit=dev && func azure functionapp publish <name>)
+(cd Code/AzureFunctions && npm install --omit=dev && func azure functionapp publish <name> --javascript)
 
 # Plugins: build, then register or update the assemblies with the Plug-in Registration Tool
 (cd Code/Plugins && dotnet build ClaimGeocoder -c Release && dotnet build ClaimWeather -c Release &&

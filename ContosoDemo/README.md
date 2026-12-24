@@ -107,7 +107,7 @@ Run these in this folder:
 
 ```bash
 # Azure Functions: needs the .NET 10 SDK and Azure Functions Core Tools 4.1.2 or later, which also set the function app to .NET 10
-(cd Code/ContosoErpODataApi && func azure functionapp publish <function-app-name>)
+(cd Code/ContosoErpODataApi && func azure functionapp publish <function-app-name> --dotnet-isolated)
 
 # Dataverse Plugins: update the registered assembly (its id is shown in the Plug-in Registration Tool)
 (cd Code/Contoso.VendorRisk.Plugins && dotnet build -c Release &&
