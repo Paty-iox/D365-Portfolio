@@ -11,6 +11,7 @@ namespace Contoso.VendorRisk.Plugins.Services
     {
         private const int Active = 0;
         private const int Superseded = 330650004;
+        private const int FailedValidation = 100000001;
 
         /// <summary>Counts the compliance documents of each vendor by how they stand on the given day.</summary>
         public static Dictionary<Guid, ComplianceData> CountByVendor(IOrganizationService service, ICollection<Guid> vendorIds, DateTime today, int warningDays)
@@ -20,7 +21,7 @@ namespace Contoso.VendorRisk.Plugins.Services
 
             var query = new QueryExpression("contoso_compliancerecord")
             {
-                ColumnSet = new ColumnSet("contoso_vendor", "contoso_expirationdate", "statecode", "statuscode"),
+                ColumnSet = new ColumnSet("contoso_vendor", "contoso_expirationdate", "contoso_validationresult", "statecode", "statuscode"),
                 Criteria = new FilterExpression
                 {
                     Conditions =
@@ -67,6 +68,10 @@ namespace Contoso.VendorRisk.Plugins.Services
             if (!isActive || expirationDate < today)
             {
                 data.ExpiredDocuments++;
+            }
+            else if (record.GetAttributeValue<OptionSetValue>("contoso_validationresult")?.Value == FailedValidation)
+            {
+                data.FailedValidationDocuments++;
             }
             else if (expirationDate == null)
             {

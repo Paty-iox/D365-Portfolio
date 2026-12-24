@@ -415,13 +415,20 @@ namespace Contoso.VendorRisk.Plugins.Services
             check.Details["totalDocuments"] = data.TotalDocuments;
             check.Details["currentDocuments"] = data.CurrentDocuments;
             check.Details["expiredDocuments"] = data.ExpiredDocuments;
+            check.Details["failedValidationDocuments"] = data.FailedValidationDocuments;
             check.Details["expiringSoonDocuments"] = data.ExpiringSoonDocuments;
             check.Details["missingExpirationDocuments"] = data.MissingExpirationDocuments;
 
-            if (data.ExpiredDocuments > 0)
+            if (data.ExpiredDocuments > 0 || data.FailedValidationDocuments > 0)
             {
+                var problems = new List<string>();
+                if (data.ExpiredDocuments > 0)
+                    problems.Add($"{data.ExpiredDocuments} expired document(s)");
+                if (data.FailedValidationDocuments > 0)
+                    problems.Add($"{data.FailedValidationDocuments} document(s) that failed validation");
+
                 check.Status = CheckStatus.Fail;
-                check.Message = $"{data.ExpiredDocuments} expired document(s)";
+                check.Message = string.Join(", ", problems);
             }
             else if (data.MissingExpirationDocuments > 0)
             {

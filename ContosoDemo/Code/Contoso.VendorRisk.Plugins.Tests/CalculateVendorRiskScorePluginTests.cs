@@ -12,6 +12,8 @@ namespace Contoso.VendorRisk.Plugins.Tests
 {
     public class CalculateVendorRiskScorePluginTests
     {
+        private const int FailedValidation = 100000001;
+
         private static readonly DateTime AssessmentDate = new DateTime(2026, 6, 30, 10, 0, 0, DateTimeKind.Utc);
 
         private readonly Guid _vendorId = Guid.NewGuid();
@@ -117,6 +119,65 @@ namespace Contoso.VendorRisk.Plugins.Tests
             Assert.Equal((decimal)expectedScore, _dataverse.Outputs["ComplianceScore"]);
         }
 
+        [Theory]
+        [InlineData(200)]
+        [InlineData(10)]
+        [InlineData(null)]
+        [InlineData(-5)]
+        public void DocumentThatFailedValidation_ScoresLikeAnExpiredOne(int? daysUntilExpiry)
+        {
+            _dataverse.SetRows("contoso_compliancerecord", Document(20000), Document(daysUntilExpiry, FailedValidation));
+
+            Run();
+
+            // Compliance 100-15, documents 1 of 2
+            Assert.Equal(85m, _dataverse.Outputs["ComplianceScore"]);
+            Assert.Equal(50m, _dataverse.Outputs["DocumentationScore"]);
+            Assert.Equal(15.25m, _dataverse.Outputs["RiskScore"]);
+        }
+
+        [Fact]
+        public void FailedValidationDeduction_StopsAtItsMaximum()
+        {
+            _dataverse.SetRows("contoso_compliancerecord", Enumerable.Range(0, 4).Select(_ => Document(200, FailedValidation)).ToArray());
+
+            Run();
+
+            Assert.Equal(55m, _dataverse.Outputs["ComplianceScore"]);
+            Assert.Equal(-45m, Factor("Failed Validation").ScoreImpact);
+            Assert.Equal("4 document(s) that failed validation", Factor("Failed Validation").Details);
+        }
+
+        [Theory]
+        [InlineData(1, 1, -15, -15, 70)]
+        [InlineData(2, 3, -30, -15, 55)]
+        [InlineData(3, 3, -45, 0, 55)]
+        public void ExpiredAndFailedDocuments_ShareOneMaximum(int expired, int failed, int expiredImpact, int failedImpact, int expectedScore)
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Enumerable.Range(0, expired).Select(_ => Document(-1))
+                    .Concat(Enumerable.Range(0, failed).Select(_ => Document(200, FailedValidation)))
+                    .ToArray());
+
+            Run();
+
+            Assert.Equal((decimal)expiredImpact, Factor("Expired Documents").ScoreImpact);
+            Assert.Equal((decimal)failedImpact, Factor("Failed Validation").ScoreImpact);
+            Assert.Equal((decimal)expectedScore, _dataverse.Outputs["ComplianceScore"]);
+        }
+
+        [Fact]
+        public void OnlyDocumentThatFailedValidation_IsAHigherRiskThanNone()
+        {
+            _dataverse.SetRows("contoso_compliancerecord");
+            Run();
+            Assert.Equal(10m, _dataverse.Outputs["RiskScore"]);
+
+            _dataverse.SetRows("contoso_compliancerecord", Document(200, FailedValidation));
+            Run();
+            Assert.Equal(25.25m, _dataverse.Outputs["RiskScore"]);
+        }
+
         [Fact]
         public void ConfiguredWarningDays_DecideWhatExpiresSoon()
         {
@@ -164,6 +225,16 @@ namespace Contoso.VendorRisk.Plugins.Tests
         }
 
         [Fact]
+        public void FewCurrentDocuments_AskForCorrectedOnesWhenSomeFailedValidation()
+        {
+            _dataverse.SetRows("contoso_compliancerecord", Document(200, FailedValidation));
+
+            Run();
+
+            Assert.Contains("High: Urgently request renewed or corrected compliance documents", RecommendedActions());
+        }
+
+        [Fact]
         public void DebarredVendor_IsAlwaysCritical()
         {
             _dataverse.SetRows("contoso_complianceregistry", Registry("Active", debarred: true));
@@ -193,7 +264,7 @@ namespace Contoso.VendorRisk.Plugins.Tests
         public void EachProblem_HasItsRecommendation()
         {
             _dataverse.SetRows("contoso_vendor", Vendor(1));
-            _dataverse.SetRows("contoso_compliancerecord", Document(-1), Document(10), Document(null));
+            _dataverse.SetRows("contoso_compliancerecord", Document(-1), Document(10), Document(null), Document(200, FailedValidation));
             _dataverse.SetRows("contoso_erpvendormaster", Erp(50, "Hold"));
             _dataverse.SetRows("contoso_complianceregistry", Registry("Expired", violations: 2));
 
@@ -201,10 +272,11 @@ namespace Contoso.VendorRisk.Plugins.Tests
 
             Assert.Equal(new[]
             {
+                "High: Check the validation notes, request a corrected document, and set the failed record to Superseded once the corrected one is on file",
                 "High: Investigate reason for vendor hold status in ERP and resolve before resuming orders",
                 "High: Request updated compliance documents immediately",
                 "High: Request vendor to renew SAM.gov registration immediately",
-                "High: Urgently request renewal of expired compliance documents",
+                "High: Urgently request renewed or corrected compliance documents",
                 "Low: Consider additional due diligence for newer vendors including reference checks and smaller initial orders",
                 "Medium: Monitor payment patterns and consider adjusting payment terms if issues persist",
                 "Medium: Proactively request document renewals before expiration",
@@ -686,10 +758,11 @@ namespace Contoso.VendorRisk.Plugins.Tests
             ["contoso_yearsinbusiness"] = yearsInBusiness
         };
 
-        private Entity Document(int? daysUntilExpiry) => new Entity("contoso_compliancerecord", Guid.NewGuid())
+        private Entity Document(int? daysUntilExpiry, int? validationResult = null) => new Entity("contoso_compliancerecord", Guid.NewGuid())
         {
             ["contoso_vendor"] = new EntityReference("contoso_vendor", _vendorId),
             ["contoso_expirationdate"] = daysUntilExpiry == null ? (DateTime?)null : AssessmentDate.Date.AddDays(daysUntilExpiry.Value),
+            ["contoso_validationresult"] = validationResult == null ? null : new OptionSetValue(validationResult.Value),
             ["statecode"] = new OptionSetValue(0)
         };
 
