@@ -59,7 +59,7 @@ Stats/trends endpoints use stub data. Service Bus namespace/topic are demo defau
 **Functions:** run this in this folder:
 
 ```bash
-(cd Code/Functions/func-feedback-demo2 && npm install --omit=dev && func azure functionapp publish func-feedback-demo2)
+(cd Code/Functions/func-feedback-demo2 && npm install --omit=dev && func azure functionapp publish func-feedback-demo2 --javascript)
 ```
 
 **Logic Apps:** in the code view of the Azure portal, replace the `definition` with the one from the file in `Code/LogicApps`, and keep the `parameters` with your connections. The files belong to the demo environment, so enter your own organization URL, function URLs and function keys.
