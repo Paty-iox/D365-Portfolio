@@ -17,7 +17,8 @@
         docs: [],
         removedFiles: { photo: [], doc: [] },
         hasSignature: false,
-        isSignatureUploaded: false
+        isSignatureUploaded: false,
+        keptUploads: {}
     };
 
     var maxFiles = 10;
@@ -25,6 +26,13 @@
 
     // The site has 4 minutes to answer a request, and Dataverse 2 minutes to save a record. An older request no longer saves anything.
     var maxSavingMinutes = 6;
+
+    // The plugin ClaimPortalRules no longer lets a stored signature or file be replaced once its record is 30 minutes old.
+    // The page counts from the answer to the request for the record, and the record can be some minutes older.
+    var replaceableMinutes = 30 - maxSavingMinutes;
+
+    // The site gives every error of Dataverse this code and the same general text
+    var dataverseErrorCode = '9004010D';
 
     var policyStatusMap = {
         1: { label: 'Active', class: 'active' },
@@ -646,7 +654,13 @@
             return uploadAllFiles(token);
         })
         .then(function() {
-            alert('Your claim has been submitted successfully!');
+            var message = 'Your claim has been submitted successfully!';
+            var keptNames = Object.values(config.keptUploads);
+            if (keptNames.length > 0) {
+                message += '\n\nAlready stored earlier, so not replaced: ' + keptNames.join(', ') +
+                    '. Contact your claims adjuster if this has to change.';
+            }
+            alert(message);
             window.location.href = '/';
         })
         .catch(function(error) {
@@ -771,7 +785,7 @@
 
             // A refused record is not saved. After a server error that is not certain.
             if (response.status < 500) record.sentAt = 0;
-            return throwApiError(response, 'The site answered with an error.');
+            return throwApiError(response);
         })
         .finally(function() {
             // The request can reach the site as long as the page waits for the answer
@@ -787,7 +801,7 @@
             }
         })
         .then(function(response) {
-            if (!response.ok) return throwApiError(response, 'The site answered with an error.');
+            if (!response.ok) return throwApiError(response);
             return response.json().catch(function() {
                 throw new Error('The site answered with an error.');
             });
@@ -813,15 +827,39 @@
     }
 
     // The Web API describes an error as { error: { code, message } }. Other answers, such as an HTML page, are not for the customer.
-    function throwApiError(response, fallbackMessage) {
+    function throwApiError(response) {
         return response.text().then(function(text) {
             var message;
             try {
-                message = JSON.parse(text).error.message;
+                var error = JSON.parse(text).error;
+                message = error.code === dataverseErrorCode
+                    ? 'The claims system could not process this. If it keeps happening, contact your claims adjuster.'
+                    : error.message;
             } catch (e) {
                 message = null;
             }
-            throw new Error(message || fallbackMessage);
+            throw new Error(message || 'The site answered with an error.');
+        });
+    }
+
+    // An upload whose answer got lost may be stored already. When it is too old to be replaced, every further upload fails,
+    // so the claim keeps the stored one, and the customer reads its name at the end.
+    function checkUpload(response, record, name, isStored) {
+        // A signature that was kept can be sent again, because the customer can sign again
+        delete config.keptUploads[record.id];
+        if (response.ok) return Promise.resolve();
+
+        var isReplaceable = Date.now() - record.sentAt < replaceableMinutes * 60000;
+
+        return (isReplaceable ? Promise.resolve(false) : isStored())
+        .catch(function() {
+            // The error of the upload is the one to show
+            return false;
+        })
+        .then(function(isKept) {
+            if (!isKept) return throwApiError(response);
+            // By record, because files can have the same name
+            config.keptUploads[record.id] = name;
         });
     }
 
@@ -853,11 +891,26 @@
             });
         })
         .then(function(response) {
-            if (!response.ok) return throwApiError(response, 'Failed to upload signature');
+            return checkUpload(response, config.claim, 'Signature', function() { return isSignatureStored(token); });
+        })
+        .then(function() {
             config.isSignatureUploaded = true;
         })
         .catch(function(error) {
             throw new Error('Signature: ' + error.message);
+        });
+    }
+
+    function isSignatureStored(token) {
+        return request('/_api/new_claims(' + config.claim.id + ')/new_digitalsignature/$value', {
+            headers: { '__RequestVerificationToken': token }
+        })
+        .then(function(response) {
+            return response.ok ? response.blob() : new Blob();
+        })
+        .then(function(blob) {
+            // Without a signature the answer is empty. A page, such as the one for signing in, is no signature either.
+            return blob.size > 0 && blob.type.indexOf('text/html') !== 0;
         });
     }
 
@@ -896,9 +949,20 @@
             });
         })
         .then(function(response) {
-            if (!response.ok) return throwApiError(response, 'Failed to upload file content');
+            return checkUpload(response, fileObj.record, fileObj.name, function() { return isFileStored(fileObj, token); });
+        })
+        .then(function() {
             fileObj.isUploaded = true;
             document.querySelector('#upload-' + fileObj.id + ' .remove-btn').remove();
+        });
+    }
+
+    function isFileStored(fileObj, token) {
+        return getDocuments(token)
+        .then(function(records) {
+            return records.some(function(record) {
+                return record.new_claimdocumentid === fileObj.record.id && record.new_file;
+            });
         });
     }
 
@@ -922,19 +986,23 @@
     }
 
     // Power Pages has a known issue with OData queries on a table whose permission has a parent, so this is FetchXML
-    function findDocument(fileObj, token) {
+    function getDocuments(token) {
         var fetchXml = '<fetch><entity name="new_claimdocument">' +
             '<attribute name="new_claimdocumentid" /><attribute name="new_documentname" />' +
-            '<attribute name="new_documenttype" /><attribute name="new_filesize" />' +
+            '<attribute name="new_documenttype" /><attribute name="new_filesize" /><attribute name="new_file" />' +
             '<filter><condition attribute="new_claim" operator="eq" value="' + config.claim.id + '" />' +
             '<condition attribute="new_claimdocumentid" operator="ne" value="' + getUnusedId() + '" /></filter>' +
             '</entity></fetch>';
 
+        return getRecords('/_api/new_claimdocuments?fetchXml=' + encodeURIComponent(fetchXml), token);
+    }
+
+    function findDocument(fileObj, token) {
         // Files can have the same name, so the records of the others are left out, also those of removed files
         var otherFiles = config.photos.concat(config.docs, config.removedFiles.photo, config.removedFiles.doc);
         var otherIds = otherFiles.map(function(other) { return other.record.id; });
 
-        return getRecords('/_api/new_claimdocuments?fetchXml=' + encodeURIComponent(fetchXml), token)
+        return getDocuments(token)
         .then(function(records) {
             var saved = records.find(function(record) {
                 return record.new_documentname === fileObj.name && record.new_documenttype === fileObj.type &&

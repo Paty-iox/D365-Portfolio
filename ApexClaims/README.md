@@ -39,7 +39,7 @@ The pre-image shows which values are old, so it needs all the columns in the tab
 ClaimPortalRules checks calls from the claims portal before they are saved. Saves by staff, flows and imports always pass.
 
 - A new claim can only have the status Submitted (100000003). Without a status it becomes a Draft.
-- A stored signature or document file cannot be replaced or removed once its claim or document is 30 minutes old. Until then it can be sent again, for example when the first upload got no clear answer. A first upload is accepted at any time.
+- A stored signature or document file cannot be replaced or removed once its claim or document is 30 minutes old. Until then it can be sent again, for example when the first upload got no clear answer. After that, the New Claim page keeps what is stored, sends the rest and tells the customer. A first upload is accepted at any time.
 
 **Registration:** three synchronous steps without a pre-image. The Update steps have to run in Pre-Operation, because a plugin in Pre-Validation does not see the upload call that an update belongs to.
 

@@ -1,5 +1,11 @@
+const fs = require("fs");
+const path = require("path");
 const { openPage, until } = require("./portalPage");
 const { claim } = require("./records");
+
+// How long ClaimPortalRules lets a stored signature or file be replaced
+const RULES = fs.readFileSync(path.join(__dirname, "..", "..", "Plugins", "ClaimPortalRules", "ClaimPortalRules.cs"), "utf8");
+const REPLACEABLE_MINUTES = Number(/RepeatPeriod = TimeSpan\.FromMinutes\((\d+)\)/.exec(RULES)[1]);
 
 // Opens the New Claim page and works on it like a customer
 async function openNewClaim(api) {
@@ -90,4 +96,4 @@ async function openNewClaim(api) {
     });
 }
 
-module.exports = { openNewClaim };
+module.exports = { openNewClaim, REPLACEABLE_MINUTES };
