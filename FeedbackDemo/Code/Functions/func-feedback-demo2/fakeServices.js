@@ -17,6 +17,7 @@ const SETTINGS = {
     COGNITIVE_KEY: 'test-key',
     OPENAI_ENDPOINT: 'https://openai.example.com',
     OPENAI_KEY: 'test-key',
+    OPENAI_DEPLOYMENT: 'reply-model',
     'sb-feedback-demo_RootManageSharedAccessKey_SERVICEBUS': 'SharedAccessKey=test-key'
 };
 
@@ -38,6 +39,10 @@ function language(code, name, confidenceScore = 0.99) {
     return json({ documents: [{ detectedLanguage: { iso6391Name: code, name, confidenceScore } }] });
 }
 
+function reply(content, finish_reason = 'stop') {
+    return json({ choices: [{ finish_reason, message: { role: 'assistant', content } }] });
+}
+
 // Angry feedback in English
 const ANSWERS = {
     language: language('en', 'English'),
@@ -45,13 +50,13 @@ const ANSWERS = {
     sentiment: json({ documents: [{ sentiment: 'negative', confidenceScores: { positive: 0.01, neutral: 0.04, negative: 0.95 } }] }),
     keyPhrases: json({ documents: [{ keyPhrases: ['parcel'] }] }),
     entities: json({ documents: [{ entities: [{ text: 'parcel', category: 'Product', confidenceScore: 0.8 }] }] }),
-    reply: json({ choices: [{ message: { content: 'Dear customer,\n\nWe are sorry.' } }] }),
+    reply: reply('Dear customer,\n\nWe are sorry.'),
     topic: { status: 201, body: '' }
 };
 
 /**
  * Answers each request and returns the list of requests, which grows during the run.
- * The changes name a service and what it does instead: { status, body }, { body, breaksOff }, { error },
+ * The changes name a service and what it does instead: { status, body }, { body, breaksOff }, { error, code },
  * { silent } or { trickles }. A list is for the first calls only. After it the service answers as usual.
  * A request that was given up has the time in givenUpAfter, in milliseconds.
  */
@@ -70,8 +75,8 @@ function fakeServices(changes = {}) {
         request.end = () => setImmediate(() => {
             const answer = (Array.isArray(answers[service]) ? answers[service].shift() : answers[service]) || ANSWERS[service];
             if (answer.silent) return;
-            if (answer.error) {
-                request.emit('error', new Error(answer.error));
+            if ('error' in answer) {
+                request.emit('error', Object.assign(new Error(answer.error), { code: answer.code }));
                 request.emit('close');
                 return;
             }
@@ -91,4 +96,4 @@ function fakeServices(changes = {}) {
     return requests;
 }
 
-module.exports = { FEEDBACK, fakeServices, json, language };
+module.exports = { FEEDBACK, fakeServices, json, language, reply };
