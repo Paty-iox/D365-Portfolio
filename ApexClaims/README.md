@@ -103,7 +103,13 @@ Environment Variables in Dataverse:
 | `new_frauddetectionapikey` | Fraud detection function key (intake flow) |
 | `new_azuremapskey` | Azure Maps key for the map on the claim form |
 
-Plugins and scripts use the current value, or the default value when there is no current one, so set the current values to your own functions before you register the plugins. When a URL or key is missing, a lookup that is due is skipped and the claim keeps its values. Function URLs must start with `https://`.
+The claims solution (the zip file in the folder `Solutions`) contains these variables without values, so its import in Power Apps asks for them. Enter the URLs and keys of your own functions and your own Azure Maps key, and do it before you register the plugins. A function URL must start with `https://` and include the endpoint, for example `https://<name>.azurewebsites.net/api/fraud/detect`.
+
+After the import, check that the flow Claim Intake Orchestrator is on. It can only be turned on when its two variables have a value. If you change one of them later, turn the flow off and on again, because it uses the old value until then.
+
+Plugins and scripts use the current value, or the default value when there is no current one. When a URL or key is missing, a lookup that is due is skipped and the claim keeps its values.
+
+The flow Claim Photo Processor sends damage photos to Azure Vision. It has the key in its step **Analyze Image** and not in a variable, so enter yours there after the import: turn the flow off, replace `YOUR-AZURE-VISION-KEY`, save the flow, and turn it on again. The step calls the endpoint for Australia East. When your resource is in another region, change the address too.
 
 GeocodeLocation reads its own Azure Maps key from the application setting `AZURE_MAPS_KEY` of the function app. Publishing does not upload it from `local.settings.json`.
 
@@ -128,7 +134,7 @@ Run these in this folder:
 pac pages upload --path Portal --modelVersion 2
 ```
 
-Import the packed control (`Code/PCF/FraudRiskBar/Solutions/bin/Release/Solutions.zip`) before the claims solution, which depends on it. A Release build packs a managed solution, a Debug build an unmanaged one. The claims solution contains no plugins, so register them as described above. Its web resources are older than the code in this folder, so update them after importing it.
+Import the packed control (`Code/PCF/FraudRiskBar/Solutions/bin/Release/Solutions.zip`) before the claims solution, which depends on it. A Release build packs a managed solution, a Debug build an unmanaged one. The claims solution contains no plugins, so register them as described above. Its web resources are older than the code in this folder, so update them after importing it. The import asks for the values under [Configuration](#configuration), where you also find how to set the key of the photo flow.
 
 **Portal:** follow these steps in this order:
 1. Set the behavior of `new_incidentdate` to Time Zone Independent, because the pages save and show the incident time as it was entered. For claims that were entered in the model-driven app before that change, they show the time in UTC. The solution file here is a managed one, and Dataverse can refuse to change a managed column. In that case, change the column where the solution is developed and import a new version of it.
