@@ -15,7 +15,7 @@ module.exports = async function (context, req) {
 
     // ----------------------------------------------------------
     // DEMO DATA - Replace with Dataverse query in production
-    // Example: GET /api/data/v9.2/new_feedbacks?$filter=...
+    // Example: GET /api/data/v9.2/new_customerfeedbacks?$apply=..., see docs/PRODUCTION_SWAP_GUIDE.md
     // ----------------------------------------------------------
     const stats = {
         dateRange: { start: startDate, end: endDate },
