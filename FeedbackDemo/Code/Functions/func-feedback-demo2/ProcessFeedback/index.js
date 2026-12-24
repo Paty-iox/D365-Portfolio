@@ -3,14 +3,17 @@ const crypto = require('crypto');
 
 // Time limits for one request. A generated reply takes longer than the other answers.
 const API_TIMEOUT_MS = 10000;
-const OPENAI_TIMEOUT_MS = 30000;
+const OPENAI_TIMEOUT_MS = 60000;
 
-// The columns for the translation, the entities and the processing log hold 2000 characters.
+// Current models also spend tokens on reasoning before they write. Microsoft advises starting with at least this many for both.
+const OPENAI_MAX_TOKENS = 25000;
+
+// The columns for the translation, the entities, the reply and the processing log hold 2000 characters.
 // Dataverse refuses the whole update when one text is longer.
 const COLUMN_LENGTH = 2000;
 
 // The start of an error text is enough. The processing log can get several of them and has little room.
-const ERROR_TEXT_LENGTH = 150;
+const ERROR_TEXT_LENGTH = 100;
 
 // Translator and the analysis of a text have other codes for these languages than the language detection.
 const TRANSLATOR_CODES = { zh_chs: 'zh-Hans', zh_cht: 'zh-Hant', no: 'nb', tl: 'fil', dgo: 'doi' };
@@ -126,9 +129,9 @@ module.exports = async function (context, mySbMsg) {
 
         // Mixed feedback also has a complaint. When it counts as positive, it gets the neutral reply.
         const replySentiment = isMixed && sentiment === 'positive' ? 'Neutral' : sentimentInfo.label;
-        const autoResponse = await generateAutoResponse(feedback.customerName, textToAnalyze, replySentiment, entities, context);
-        enrichedFeedback.autoResponse = autoResponse;
-        processingLog.stages.push({ stage: 6, name: 'Auto-Response Generation', status: 'Success', result: { responseLength: autoResponse.length }, timestamp: new Date().toISOString() });
+        const { reply, outcome } = await generateAutoResponse(feedback.customerName, textToAnalyze, replySentiment, entities, context);
+        enrichedFeedback.autoResponse = reply;
+        processingLog.stages.push({ stage: 6, name: 'Auto-Response Generation', ...outcome, timestamp: new Date().toISOString() });
 
     } catch (error) {
         context.log.error('Pipeline error:', error);
@@ -257,17 +260,16 @@ function shorten(text, length) {
     return text.length > length ? `${text.slice(0, length - 1).replace(/[\uD800-\uDBFF]$/, '')}…` : text;
 }
 
+// Returns the reply, and the outcome for the processing log. Without a reply from OpenAI, it is the one from the template.
 async function generateAutoResponse(customerName, feedbackText, sentiment, entities, context) {
     const endpoint = process.env.OPENAI_ENDPOINT;
     const apiKey = process.env.OPENAI_KEY;
-    const deployment = process.env.OPENAI_DEPLOYMENT || 'gpt-35-turbo';
+    const deployment = process.env.OPENAI_DEPLOYMENT || 'gpt-6-luna';
 
     if (!endpoint || !apiKey) {
         context.log.warn('OpenAI not configured');
-        return generateTemplateResponse(customerName, sentiment);
+        return { reply: generateTemplateResponse(customerName, sentiment), outcome: { status: 'Skipped', result: { reason: 'OpenAI not configured' } } };
     }
-
-    const url = `${endpoint}/openai/deployments/${deployment}/chat/completions?api-version=2024-02-15-preview`;
 
     const systemPrompt = `You are a helpful customer service representative. Generate a professional, empathetic response to customer feedback.
 
@@ -284,20 +286,23 @@ Guidelines:
     const userPrompt = `Customer Name: ${customerName}\nSentiment: ${sentiment}\nTheir Feedback: "${feedbackText}"${entitiesLine}\n\nGenerate an appropriate response:`;
 
     const requestBody = JSON.stringify({
+        model: deployment,
         messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: userPrompt }],
-        max_tokens: 300,
-        temperature: 0.7
+        max_completion_tokens: OPENAI_MAX_TOKENS
     });
 
     try {
+        const url = new URL('/openai/v1/chat/completions', endpoint);
         const result = await makeOpenAIRequest(url, apiKey, requestBody, context);
-        const reply = result.choices[0].message.content;
-        // The content filter can hold the text back
-        if (!reply?.trim()) throw new Error('OpenAI API returned no text');
-        return reply;
+        const { message, finish_reason: finishReason } = result.choices[0];
+        const reply = message.content;
+        // The content filter can hold the text back, and the token limit can cut it off
+        if (finishReason !== 'stop' || !reply?.trim()) throw new Error(`OpenAI API returned no complete reply (${finishReason})`);
+        if (reply.length > COLUMN_LENGTH) throw new Error('OpenAI API returned a reply that is too long');
+        return { reply, outcome: { status: 'Success', result: { responseLength: reply.length } } };
     } catch (error) {
         context.log.warn('OpenAI failed:', error.message);
-        return generateTemplateResponse(customerName, sentiment);
+        return { reply: generateTemplateResponse(customerName, sentiment), outcome: { status: 'Failed', error: error.message } };
     }
 }
 
@@ -359,7 +364,8 @@ function post(service, url, headers, body, timeout = API_TIMEOUT_MS) {
         // Covers the whole request. The timeout option of https.request starts again with every part of the answer.
         const timer = setTimeout(() => { req.destroy(); reject(new Error(`${service} did not answer in time`)); }, timeout);
         req.on('close', () => clearTimeout(timer));
-        req.on('error', reject);
+        // When a host has several addresses and none can be reached, the error has only a code and no text
+        req.on('error', (error) => reject(new Error(shorten(error.message || `${service} cannot be reached: ${error.code}`, ERROR_TEXT_LENGTH))));
         req.write(body);
         req.end();
     });

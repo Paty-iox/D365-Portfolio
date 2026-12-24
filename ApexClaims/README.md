@@ -39,7 +39,7 @@ The pre-image shows which values are old, so it needs all the columns in the tab
 ClaimPortalRules checks calls from the claims portal before they are saved. Saves by staff, flows and imports always pass.
 
 - A new claim can only have the status Submitted (100000003). Without a status it becomes a Draft.
-- A stored signature or document file cannot be replaced or removed once its claim or document is 30 minutes old. Until then it can be sent again, for example when the first upload got no clear answer. A first upload is accepted at any time.
+- A stored signature or document file cannot be replaced or removed once its claim or document is 30 minutes old. Until then it can be sent again, for example when the first upload got no clear answer. After that, the New Claim page keeps what is stored, sends the rest and tells the customer. A first upload is accepted at any time.
 
 **Registration:** three synchronous steps without a pre-image. The Update steps have to run in Pre-Operation, because a plugin in Pre-Validation does not see the upload call that an update belongs to.
 
@@ -60,6 +60,8 @@ If the Plug-in Registration Tool does not offer these filtering columns, leave t
 | WeatherLookup | POST /api/weatherlookup |
 
 Fraud score computed from claim type, amount, day of the week, reporting delay, location, and description.
+
+**Known limit:** FraudDetection reads the incident time as UTC. The claims portal saves the local time instead, and so does the claim form once `new_incidentdate` is Time Zone Independent. East of Greenwich, an incident then seems to lie in the future for some hours, 10 or 11 in Sydney. A claim that is filed in that time gets no points for "Rapid claim submission".
 
 GeocodeLocation and WeatherLookup answer with `success: false` and HTTP 200 when there is no result, and with an HTTP error when they fail. The plugins rely on this difference, so publish the functions before the plugins.
 
@@ -111,7 +113,7 @@ Run these in this folder:
 
 ```bash
 # Functions
-(cd Code/AzureFunctions && npm install --omit=dev && func azure functionapp publish <name>)
+(cd Code/AzureFunctions && npm install --omit=dev && func azure functionapp publish <name> --javascript)
 
 # Plugins: build, then register or update the assemblies with the Plug-in Registration Tool
 (cd Code/Plugins && dotnet build ClaimGeocoder -c Release && dotnet build ClaimWeather -c Release &&
@@ -122,13 +124,23 @@ Run these in this folder:
   cp out/controls/FraudRiskBar/* Solutions/src/Controls/ApexInsurance.FraudRiskBar/ &&
   dotnet build Solutions -c Release)
 
-# Portal
-pac paportal upload --path Portal
+# Portal, see the steps below. 2 is the enhanced data model, a site with the standard one needs 1
+pac pages upload --path Portal --modelVersion 2
 ```
 
 Import the packed control (`Code/PCF/FraudRiskBar/Solutions/bin/Release/Solutions.zip`) before the claims solution, which depends on it. A Release build packs a managed solution, a Debug build an unmanaged one. The claims solution contains no plugins, so register them as described above. Its web resources are older than the code in this folder, so update them after importing it.
 
-Set the behavior of `new_incidentdate` to Time Zone Independent before uploading the portal, because its pages save and show the incident time as it was entered. For claims that were entered in the model-driven app before that change, they show the time in UTC.
+**Portal:** follow these steps in this order:
+1. Set the behavior of `new_incidentdate` to Time Zone Independent, because the pages save and show the incident time as it was entered. For claims that were entered in the model-driven app before that change, they show the time in UTC. The solution file here is a managed one, and Dataverse can refuse to change a managed column. In that case, change the column where the solution is developed and import a new version of it.
+2. Upload the folder with the command above. `pac pages list -v` shows which data model a site has.
+3. Compare the table permissions of the site with the folder, including their access types and web roles. Remove those that are not in the folder, because an upload can leave them in place.
+4. Check the two column permission profiles. Both belong to the web role Policyholder: `Claim - Customer Columns` with three columns, and `Claim Document - Customer Columns` with one. If one is missing, repeat the upload with `--forceUploadAll`. Column permissions do not work on a site with the enhanced authorization model.
+5. In a new environment, reactivate the site, which is listed under **Inactive sites** on the Power Pages home page. Do this only now, because the solution file contains older settings and permissions of the site.
+6. Give the contacts of customers the web role Policyholder. Without it, the site refuses a new claim at the last step. Each customer also needs a policy that names their contact as the customer, because the site only finds a customer's own policies.
+7. As a test customer, file a claim with a signature, a photo and a document, and open it from the dashboard. The page has to show the signature, and the photo and the document have to be stored on the claim.
+8. Test ClaimPortalRules half an hour later. A call of the site's Web API that sends another file for the same document has to fail, and so does one that removes the file. Staff can still replace it in the model-driven app. A first file for a document that has none has to be accepted at any time. The site answers a refused call with a general error. It only passes the plugin's reason on when the site setting `Webapi/error/innererror` is on.
+
+The tests of the pages and settings are in [Code/PortalTests](./Code/PortalTests/README.md).
 
 ## Documentation
 

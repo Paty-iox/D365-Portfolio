@@ -1,5 +1,5 @@
-const { createWebApi, errorResponse } = require("./fakeWebApi");
-const { openNewClaim } = require("./newClaimPage");
+const { createWebApi, dataverseError, errorResponse } = require("./fakeWebApi");
+const { openNewClaim, REPLACEABLE_MINUTES } = require("./newClaimPage");
 const { until } = require("./portalPage");
 const { NAME, CUSTOMER_ID, claim, policy } = require("./records");
 
@@ -263,18 +263,30 @@ describe("submission", () => {
         expect(api.records.new_claim[0].new_digitalsignature.size).toBe(1);
     });
 
-    test.each([
-        ["the claim", "new_claims", "Error submitting claim: You do not have permission."],
-        ["the signature", "new_digitalsignature", "Signature: You do not have permission."],
-        ["a document", "new_claimdocuments", "damage.jpg: You do not have permission."]
-    ])("shows the message of an error for %s, not its JSON", async (_, path, expected) => {
-        const { api, page } = await openFilledIn();
-        api.answerInstead = ({ url }) => url.endsWith(path) ? errorResponse("You do not have permission.") : undefined;
+    describe.each([
+        ["the claim", "new_claims", "Error submitting claim: "],
+        ["the signature", "new_digitalsignature", "Signature: "],
+        ["a document", "new_claimdocuments", "damage.jpg: "]
+    ])("an error for %s", (_, path, start) => {
+        async function submitWith(answer) {
+            const { api, page } = await openFilledIn();
+            api.answerInstead = ({ url }) => url.endsWith(path) ? answer() : undefined;
+            return page.submit();
+        }
 
-        const message = await page.submit();
+        test("is shown with its message, not its JSON", async () => {
+            const message = await submitWith(() => errorResponse("You do not have permission."));
 
-        expect(message).toContain(expected);
-        expect(message).not.toContain("{");
+            expect(message).toContain(`${start}You do not have permission.`);
+            expect(message).not.toContain("{");
+        });
+
+        test("is explained when it comes from Dataverse, because its message says nothing", async () => {
+            const message = await submitWith(dataverseError);
+
+            expect(message).toContain(`${start}The claims system could not process this. If it keeps happening, contact your claims adjuster.`);
+            expect(message).not.toContain("Common Data Service");
+        });
     });
 
     test.each([
@@ -605,5 +617,143 @@ describe("a second click after an error", () => {
         page.passMinutes(6);
         await page.submit();
         expect(getField(page).disabled).toBe(false);
+    });
+});
+
+describe("a second click after a lost answer to an upload", () => {
+    const UPLOADS = [["signature", "signature.png", "Signature"], ["file", "damage.jpg", "damage.jpg"]];
+    // The page counts from the answer to the request for the record. The record can be up to 6 minutes older.
+    const RETRY_MINUTES = REPLACEABLE_MINUTES - 6;
+    const isUpload = (fileName) => ({ headers }) => headers["x-ms-file-name"] === fileName;
+    const saveWithoutAnswer = (save) => { save(); return loseAnswer(); };
+    const fileStoreError = () => errorResponse("The file store is not available.", 500);
+    const keeping = (name) => `${SUBMITTED}\n\nAlready stored earlier, so not replaced: ${name}. Contact your claims adjuster if this has to change.`;
+
+    async function openAfterLostAnswer(fileName, answer) {
+        const { api, page } = await openFilledIn({ photos: ["garage.jpg", "damage.jpg"], documents: ["report.pdf"] });
+        answerOnce(api, isUpload(fileName), answer);
+        await page.submit();
+        return { api, page };
+    }
+
+    function endReplaceableTime(api, page) {
+        page.passMinutes(REPLACEABLE_MINUTES);
+        api.canReplace = false;
+    }
+
+    test.each(UPLOADS)("keeps a stored %s that can no longer be replaced, and sends the rest", async (_, fileName, name) => {
+        const { api, page } = await openAfterLostAnswer(fileName, saveWithoutAnswer);
+        endReplaceableTime(api, page);
+
+        expect(await page.submit()).toBe(keeping(name));
+
+        expect(page.hasLeft).toBe(true);
+        expect(api.records.new_claimdocument.map((document) => document.new_file !== undefined)).toEqual([true, true, true]);
+    });
+
+    test("keeps the first signature when the customer signs again too late, and names it once", async () => {
+        const { api, page } = await openAfterLostAnswer("damage.jpg", loseAnswer);
+        endReplaceableTime(api, page);
+
+        page.sign();
+        answerOnce(api, isUpload("damage.jpg"), fileStoreError);
+        await page.submit();
+        page.sign();
+
+        expect(await page.submit()).toBe(keeping("Signature"));
+        expect(api.records.new_claim[0].new_digitalsignature.size).toBe(1);
+    });
+
+    test("does not name a signature that is replaced in the end", async () => {
+        const { api, page } = await openAfterLostAnswer("signature.png", saveWithoutAnswer);
+        page.passMinutes(RETRY_MINUTES);
+        answerOnce(api, isUpload("signature.png"), () => {
+            answerOnce(api, isUpload("damage.jpg"), fileStoreError);
+            return fileStoreError();
+        });
+        expect(await page.submit()).toContain("damage.jpg: The file store is not available.");
+
+        page.sign();
+
+        expect(await page.submit()).toBe(SUBMITTED);
+    });
+
+    test.each(UPLOADS)("replaces a stored %s in time, also when that needs another try", async (_, fileName, name) => {
+        const { api, page } = await openAfterLostAnswer(fileName, saveWithoutAnswer);
+        page.passMinutes(RETRY_MINUTES - 1);
+        answerOnce(api, isUpload(fileName), fileStoreError);
+
+        expect(await page.submit()).toContain(`${name}: The file store is not available.`);
+        expect(await page.submit()).toBe(SUBMITTED);
+    });
+
+    test.each([
+        ["signature", "new_claim", "signature.png", "Signature"],
+        ["file", "new_claimdocument", "damage.jpg", "damage.jpg"]
+    ])("keeps a stored %s also when the site took minutes to answer the request for its record", async (_, table, fileName, name) => {
+        const { api, page } = await openFilledIn();
+        answerOnce(api, isNew(table), (save) => {
+            const answer = save();
+            page.passMinutes(6);
+            answerOnce(api, isUpload(fileName), saveWithoutAnswer);
+            return answer;
+        });
+        await page.submit();
+        page.passMinutes(RETRY_MINUTES);
+        api.canReplace = false;
+
+        expect(await page.submit()).toBe(keeping(name));
+    });
+
+    test("names everything it keeps, also two files with the same name", async () => {
+        const { api, page } = await openFilledIn({ photos: ["image.jpg", "image.jpg"] });
+        api.canReplace = false;
+        // The answer to every upload that is stored gets lost
+        api.answerInstead = ({ method }, save) => {
+            if (method !== "PATCH") return undefined;
+            const answer = save();
+            return answer.ok ? loseAnswer() : answer;
+        };
+
+        for (const name of ["Signature", "image.jpg", "image.jpg"]) {
+            expect(await page.submit()).toContain(`${name}: The site did not answer.`);
+            page.passMinutes(REPLACEABLE_MINUTES);
+        }
+
+        expect(await page.submit()).toBe(keeping("Signature, image.jpg, image.jpg"));
+    });
+
+    test("counts the time of a file from its own record, which can be newer than the claim", async () => {
+        const { api, page } = await openAfterLostAnswer("signature.png", loseAnswer);
+        page.passMinutes(REPLACEABLE_MINUTES);
+        answerOnce(api, isUpload("damage.jpg"), saveWithoutAnswer);
+        await page.submit();
+        answerOnce(api, isUpload("damage.jpg"), fileStoreError);
+
+        expect(await page.submit()).toContain("damage.jpg: The file store is not available.");
+    });
+
+    test.each(UPLOADS)("sends a %s again that is not stored, and shows when that fails", async (_, fileName, name) => {
+        const { api, page } = await openAfterLostAnswer(fileName, loseAnswer);
+        endReplaceableTime(api, page);
+        answerOnce(api, isUpload(fileName), fileStoreError);
+
+        expect(await page.submit()).toContain(`${name}: The file store is not available.`);
+        expect(await page.submit()).toBe(SUBMITTED);
+    });
+
+    describe.each(UPLOADS)("shows the error of the upload when it is unclear whether the %s is stored", (_, fileName, name) => {
+        test.each([
+            ["does not answer", loseAnswer],
+            ["refuses the question", () => errorResponse("You do not have permission.")],
+            ["answers with a page", () => new Response("<html><body>Please sign in</body></html>", { headers: { "Content-Type": "text/html; charset=utf-8" } })]
+        ])("because the site %s", async (__, answer) => {
+            const { api, page } = await openAfterLostAnswer(fileName, saveWithoutAnswer);
+            endReplaceableTime(api, page);
+            answerOnce(api, ({ method }) => method === "GET", answer);
+
+            expect(await page.submit()).toContain(`${name}: The claims system could not process this.`);
+            expect(await page.submit()).toBe(keeping(name));
+        });
     });
 });

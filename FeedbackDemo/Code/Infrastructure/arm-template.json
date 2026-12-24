@@ -541,13 +541,13 @@
       "dependsOn": [
         "[resourceId('Microsoft.CognitiveServices/accounts', parameters('accounts_patri_miple1dy_eastus2_name'))]"
       ],
-      "name": "[concat(parameters('accounts_patri_miple1dy_eastus2_name'), '/gpt-5-chat')]",
+      "name": "[concat(parameters('accounts_patri_miple1dy_eastus2_name'), '/gpt-6-luna')]",
       "properties": {
         "currentCapacity": 50,
         "model": {
           "format": "OpenAI",
-          "name": "gpt-5-chat",
-          "version": "2025-10-03"
+          "name": "gpt-6-luna",
+          "version": "2026-09-22"
         },
         "versionUpgradeOption": "OnceNewDefaultVersionAvailable"
       },

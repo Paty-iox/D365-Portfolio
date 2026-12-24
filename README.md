@@ -86,6 +86,7 @@ D365-Portfolio/
 │   │   ├── AzureFunctions/
 │   │   ├── PCF/
 │   │   ├── Plugins/
+│   │   ├── PortalTests/
 │   │   └── WebResources/
 │   ├── Portal/
 │   └── Solutions/

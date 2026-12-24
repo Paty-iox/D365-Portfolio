@@ -33,6 +33,7 @@ Risk scoring uses configurable weights/thresholds from contoso_apiconfig. Virtua
 - The demo ERP database pauses when it is idle. The first call after a pause can fail and ask to try again in a minute.
 - The document flow (ProcessVendorComplianceDocument) has no failure branch. When the risk score still cannot be calculated after the repeats, the run stops before it creates the risk assessment, sets the vendor's risk category, completes the document record and sends the e-mail.
 - The Copilot flow (Copilot-RunBulkComplianceCheck) has no failure branch either. When the bulk check stops, the agent gets no answer. The message is in the run history of the flow.
+- The payment flow (Copilot-GetPaymentStatus) has no failure branch, and it stops for a vendor without a payment. The agent gets no answer then.
 - The assembly uses Newtonsoft.Json 13 without including it, and relies on the copy that Dataverse loads. A plug-in package would include it, but needs a new registration.
 
 ## Azure Functions (.NET 10 Isolated)
@@ -85,6 +86,16 @@ az deployment group create --resource-group <resource-group> --template-file Inf
 The second command asks for the names of the resources, the Microsoft Entra administrator of the database server, the password of the demo machine, and the addresses that can reach the server and the machine. The names of the function app, the database server and the storage account must be unique in Azure. The database server accepts only Microsoft Entra accounts, no SQL logins. Then set up the database as its administrator, from the address in `sqlClientIpAddress`:
 1. In the Azure portal, open the query editor of the database and run `Code/ContosoErpODataApi/create-vendor-table.sql`. The table is empty at first. It needs one row for each vendor, with the vendor number from Dataverse.
 2. Run `Code/ContosoErpODataApi/setup-sql-access.ps1`. The function app signs in to the database with its own identity, and the script gives this identity read access. It looks the identity up in Microsoft Entra ID, which members of the tenant can do by default and guests cannot. Run it again if it could not connect because the database was paused, and whenever the function app was deleted and created again, because the app then has a new identity.
+3. The payment flow (Copilot-GetPaymentStatus) reads invoices and payments straight from the database. Run `Code/ContosoErpODataApi/create-payment-tables.sql` in the query editor for it. Both tables are empty at first. An invoice counts as open while its status is `Open` or `Partial`.
+4. Give an account of your tenant read access to these two tables. The SQL connection of the flow does not work with guest accounts.
+
+   ```sql
+   CREATE USER [<account>] FROM EXTERNAL PROVIDER;
+   GRANT SELECT ON dbo.ERP_Invoices TO [<account>];
+   GRANT SELECT ON dbo.ERP_Payments TO [<account>];
+   ```
+
+5. Connect the payment flow with this account and a sign-in with Microsoft Entra ID. Then replace `default` in both SQL actions with the server `<server-name>.database.windows.net` and the database `ContosoERP`, because `default` only works with an SQL login. Do this again after every import of the solution.
 
 In an existing resource group, first run the second command with `what-if` instead of `create`. It shows what a deployment would change, without changing anything. Every resource in the template gets exactly the settings of the template, so what was changed by hand is usually lost. That includes security rules, peerings and unused subnets that were added to the demo network. An added subnet that is in use stops the deployment. Other resources that are not in the template stay, such as old firewall rules of the database server. Also note:
 - Prepare an existing database server before the deployment. Whatever still signs in with an SQL login then loses its access. The server needs the administrator from the parameters, and SQL logins have to be off:
@@ -107,7 +118,7 @@ Run these in this folder:
 
 ```bash
 # Azure Functions: needs the .NET 10 SDK and Azure Functions Core Tools 4.1.2 or later, which also set the function app to .NET 10
-(cd Code/ContosoErpODataApi && func azure functionapp publish <function-app-name>)
+(cd Code/ContosoErpODataApi && func azure functionapp publish <function-app-name> --dotnet-isolated)
 
 # Dataverse Plugins: update the registered assembly (its id is shown in the Plug-in Registration Tool)
 (cd Code/Contoso.VendorRisk.Plugins && dotnet build -c Release &&

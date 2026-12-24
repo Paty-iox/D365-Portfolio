@@ -9,8 +9,11 @@ const TABLES = {
     new_claimtimelines: "new_claimtimeline"
 };
 
-const errorResponse = (message, status = 403) =>
-    new Response(JSON.stringify({ error: { code: "90040100", message } }), { status });
+const errorResponse = (message, status = 403, code = "90040100") =>
+    new Response(JSON.stringify({ error: { code, message } }), { status });
+
+// How the site passes on that Dataverse has refused something, for example in a plugin. The reason is missing.
+const dataverseError = () => errorResponse("Common Data Service error occurred.", 400, "9004010D");
 
 // The conditions of a filter such as "new_claimtype ne 1 and new_policynumber eq 'POL-1'", or undefined when it has another form
 function readFilter(filter) {
@@ -76,6 +79,8 @@ function createWebApi({ access, ...tables } = {}) {
         records,
         requests: [],
         idHeaders: ["entityid", "OData-EntityId"],
+        // False once the records are too old for ClaimPortalRules to let a stored signature or file be replaced
+        canReplace: true,
         // A test can replace these two to answer a request later or differently.
         // answerInstead gets the request and a function that does what the request asks for and returns the usual answer.
         answerInstead: () => undefined,
@@ -125,6 +130,7 @@ function createWebApi({ access, ...tables } = {}) {
             const content = record[request.column];
             return new Response(content || null, { status: content ? 200 : 204 });
         }
+        if (request.column && record[request.column] && !api.canReplace) return dataverseError();
         Object.assign(record, request.column ? { [request.column]: request.content } : request.record);
         return new Response(null, { status: 204 });
     }
@@ -142,4 +148,4 @@ function createWebApi({ access, ...tables } = {}) {
     return api;
 }
 
-module.exports = { createWebApi, errorResponse };
+module.exports = { createWebApi, dataverseError, errorResponse };
