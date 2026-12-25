@@ -11,6 +11,7 @@ namespace Contoso.VendorRisk.Plugins.Tests
 {
     public class BulkComplianceCheckPluginTests
     {
+        private const int Passed = 100000000;
         private const int FailedValidation = 100000001;
 
         private readonly Guid _vendorA = Guid.NewGuid();
@@ -355,6 +356,35 @@ namespace Contoso.VendorRisk.Plugins.Tests
         }
 
         [Fact]
+        public void CorrectedCertificate_TakesThePlaceOfTheFailedOne()
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(_vendorA, Passed, file: 8, daysOld: 3), // The file had the wrong vendor number at first
+                Certificate(_vendorB, FailedValidation, file: 7, daysOld: 3),
+                Certificate(_vendorB, Passed, file: 8, daysOld: 2),
+                Certificate(_vendorB, Passed, file: 8, daysOld: 1));
+
+            var check = Check(Run(), _vendorB, CheckType.DocumentExpiry);
+
+            Assert.Equal("All documents current", check.Message);
+            Assert.Equal(1L, check.Details["totalDocuments"]);
+            Assert.Equal(2, _dataverse.Outputs["PassedCount"]);
+        }
+
+        [Fact]
+        public void CertificateOfAnotherVendor_ReplacesNothing()
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(_vendorA, FailedValidation, file: 7, daysOld: 2),
+                Certificate(_vendorB, Passed, file: 8, daysOld: 1));
+
+            var results = Run();
+
+            Assert.Equal("1 document(s) that failed validation", Check(results, _vendorA, CheckType.DocumentExpiry).Message);
+            Assert.Equal("All documents current", Check(results, _vendorB, CheckType.DocumentExpiry).Message);
+        }
+
+        [Fact]
         public void VendorWithoutDocuments_IsAWarning()
         {
             _dataverse.SetRows("contoso_compliancerecord", Document(_vendorB, 200));
@@ -604,6 +634,16 @@ namespace Contoso.VendorRisk.Plugins.Tests
             ["contoso_validationresult"] = validationResult == null ? null : new OptionSetValue(validationResult.Value),
             ["statecode"] = new OptionSetValue(0)
         };
+
+        /// <summary>An insurance certificate as the document flow stores it. A later file has a higher number.</summary>
+        private static Entity Certificate(Guid vendorId, int validationResult, int file, int daysOld)
+        {
+            var certificate = Document(vendorId, 200, validationResult);
+            certificate["contoso_compliancedoctype"] = new OptionSetValue(100000000);
+            certificate["contoso_sharepointitemid"] = file.ToString();
+            certificate["contoso_validateddate"] = DateTime.UtcNow.AddDays(-daysOld);
+            return certificate;
+        }
 
         private static Entity Erp(string number, string status) => new Entity("contoso_erpvendormaster", Guid.NewGuid())
         {

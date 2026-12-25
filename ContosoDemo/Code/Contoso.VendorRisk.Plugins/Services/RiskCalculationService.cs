@@ -809,7 +809,7 @@ namespace Contoso.VendorRisk.Plugins.Services
                         {
                             Priority = "High",
                             Category = "Compliance",
-                            Action = "Check the validation notes, request a corrected document, and set the failed record to Superseded once the corrected one is on file",
+                            Action = "Request a corrected document (see validation notes). Once in force, set all records it replaces to Superseded if one still counts",
                             Reason = factor.Details
                         });
                         break;
