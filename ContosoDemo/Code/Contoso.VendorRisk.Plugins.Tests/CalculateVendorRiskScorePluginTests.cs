@@ -12,7 +12,17 @@ namespace Contoso.VendorRisk.Plugins.Tests
 {
     public class CalculateVendorRiskScorePluginTests
     {
+        private const int Passed = 100000000;
         private const int FailedValidation = 100000001;
+        private const int NeedsReview = 100000002;
+
+        private const int InsuranceCertificate = 100000000;
+        private const int TaxForm = 100000001;
+        private const int BusinessLicense = 100000009;
+
+        private const int Expired = 2;
+        private const int Revoked = 330650003;
+        private const int Superseded = 330650004;
 
         private static readonly DateTime AssessmentDate = new DateTime(2026, 6, 30, 10, 0, 0, DateTimeKind.Utc);
 
@@ -166,6 +176,566 @@ namespace Contoso.VendorRisk.Plugins.Tests
             Assert.Equal((decimal)expectedScore, _dataverse.Outputs["ComplianceScore"]);
         }
 
+        [Theory]
+        [InlineData(200, 10)]
+        [InlineData(null, 10)]
+        [InlineData(-5, 10)]
+        [InlineData(200, 9)] // A new version of the same file
+        public void CorrectedCertificate_TakesThePlaceOfTheFailedOne(int? daysUntilExpiryOfTheFailedOne, int fileOfTheCorrectedOne)
+        {
+            var failed = Certificate(FailedValidation, file: 9, daysOld: 2, daysUntilExpiryOfTheFailedOne);
+            _dataverse.SetRows("contoso_compliancerecord", failed);
+            Run();
+            Assert.Equal(25.25m, _dataverse.Outputs["RiskScore"]);
+
+            // Corrected a second later
+            _dataverse.SetRows("contoso_compliancerecord", failed, Certificate(Passed, fileOfTheCorrectedOne, daysOld: 2 - 1 / 86400.0));
+            Run();
+            Assert.Equal(0m, _dataverse.Outputs["RiskScore"]);
+            Assert.StartsWith("1 of 1 documents current", Factor("Completeness").Details);
+        }
+
+        [Theory]
+        [InlineData(10, 9, Passed, 1)] // An older file
+        [InlineData(9, 10, Passed, 3)] // Checked before the failure
+        [InlineData(9, 10, Passed, 2)] // Checked at the same moment
+        [InlineData(9, 9, Passed, 2)]
+        [InlineData(9, 10, NeedsReview, 1)]
+        [InlineData(9, 10, null, 1)]
+        [InlineData(9, null, Passed, 1)]
+        [InlineData(null, 10, Passed, 1)]
+        [InlineData(null, null, Passed, 1)]
+        public void FailedCertificate_CountsUntilTheSameFileOrALaterOneIsCheckedAfterIt(int? file, int? otherFile, int? otherResult, double otherDaysOld)
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(FailedValidation, file, daysOld: 2), Certificate(otherResult, otherFile, otherDaysOld));
+
+            Run();
+
+            Assert.Equal(15.25m, _dataverse.Outputs["RiskScore"]);
+            Assert.Equal("1 document(s) that failed validation", Factor("Failed Validation").Details);
+        }
+
+        [Theory]
+        [InlineData(3, Passed, null)]
+        [InlineData(3, Passed, Superseded)]
+        [InlineData(3, FailedValidation, null)]
+        [InlineData(3, FailedValidation, Superseded)]
+        [InlineData(3, NeedsReview, null)]
+        [InlineData(3, null, null)]
+        [InlineData(2, Passed, null)] // First checked at the moment of the failure
+        public void FailedCertificate_StillCountsWhenALaterFileFromBeforeTheFailureIsCheckedAgain(double firstDaysOld, int? firstResult, int? firstStatusCode)
+        {
+            var firstCheck = Certificate(firstResult, file: 8, firstDaysOld);
+            firstCheck["createdon"] = AssessmentDate.AddDays(-0.5); // Imported later
+            if (firstStatusCode != null)
+                Inactive(firstCheck, firstStatusCode.Value);
+
+            // File 7 is the older file, but its new version is the newest certificate
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(Passed, file: 7, daysOld: 4), firstCheck,
+                Certificate(FailedValidation, file: 7, daysOld: 2), Certificate(Passed, file: 8, daysOld: 1));
+
+            Run();
+
+            Assert.Equal("1 document(s) that failed validation", Factor("Failed Validation").Details);
+        }
+
+        [Theory]
+        [InlineData("contoso_validateddate")] // Goes by the time it was created
+        [InlineData("contoso_compliancedoctype")]
+        public void FirstCheckOfALaterFile_CountsWithoutItsTimeOrType(string emptyColumn)
+        {
+            var firstCheck = Certificate(Passed, file: 8, daysOld: 3);
+            firstCheck["createdon"] = AssessmentDate.AddDays(-3);
+            firstCheck[emptyColumn] = null;
+            _dataverse.SetRows("contoso_compliancerecord",
+                firstCheck, Certificate(FailedValidation, file: 7, daysOld: 2), Certificate(Passed, file: 8, daysOld: 1));
+
+            Run();
+
+            Assert.Equal("1 document(s) that failed validation", Factor("Failed Validation").Details);
+        }
+
+        [Theory]
+        [InlineData(7)]
+        [InlineData(8)]
+        [InlineData(40000)]
+        public void CorrectedCertificate_IsFoundAmongOtherFiles(int fileOfTheCorrectedOne)
+        {
+            // File 9 was there before the failure, file 5 is an older one, and the superseded ones replace nothing
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(Passed, file: 9, daysOld: 5),
+                Certificate(FailedValidation, file: 7, daysOld: 2),
+                Inactive(Certificate(FailedValidation, fileOfTheCorrectedOne, daysOld: 1.5), Superseded),
+                Certificate(Passed, fileOfTheCorrectedOne, daysOld: 1),
+                Certificate(Passed, file: 5, daysOld: 0.7),
+                Inactive(Certificate(Passed, file: 50000, daysOld: 0.5), Superseded));
+
+            Run();
+
+            Assert.Equal(0m, _dataverse.Outputs["RiskScore"]);
+        }
+
+        [Theory]
+        [InlineData(7, 25.25)]
+        [InlineData(8, 15.25)]
+        public void ImportedCertificates_CountInTheOrderOfTheirChecks(int file, double expectedScoreBeforeTheCorrection)
+        {
+            var before = Certificate(Passed, file, daysOld: 3);
+            var failed = Certificate(FailedValidation, file: 7, daysOld: 2);
+            var after = Certificate(Passed, file, daysOld: 1);
+
+            // An import can create them in the opposite order
+            after["createdon"] = AssessmentDate.AddHours(-3);
+            failed["createdon"] = AssessmentDate.AddHours(-2);
+            before["createdon"] = AssessmentDate.AddHours(-1);
+
+            _dataverse.SetRows("contoso_compliancerecord", before, failed);
+            Run();
+            Assert.Equal((decimal)expectedScoreBeforeTheCorrection, _dataverse.Outputs["RiskScore"]);
+
+            _dataverse.SetRows("contoso_compliancerecord", failed, after);
+            Run();
+            Assert.Equal(0m, _dataverse.Outputs["RiskScore"]);
+        }
+
+        [Theory]
+        [InlineData(3, 2, 25.25)]
+        [InlineData(2, 3, 0)]
+        public void CertificateWithoutATimeOfTheCheck_GoesByTheTimeItWasCreated(double passedDaysOld, double failedDaysOld, double expectedScore)
+        {
+            var passed = Certificate(Passed, file: 7, passedDaysOld);
+            var failed = Certificate(FailedValidation, file: 7, failedDaysOld);
+
+            failed["contoso_validateddate"] = null;
+            failed["createdon"] = AssessmentDate.AddDays(-failedDaysOld);
+            _dataverse.SetRows("contoso_compliancerecord", passed, failed);
+            Run();
+            Assert.Equal((decimal)expectedScore, _dataverse.Outputs["RiskScore"]);
+
+            passed["contoso_validateddate"] = null;
+            passed["createdon"] = AssessmentDate.AddDays(-passedDaysOld);
+            _dataverse.SetRows("contoso_compliancerecord", passed, failed);
+            Run();
+            Assert.Equal((decimal)expectedScore, _dataverse.Outputs["RiskScore"]);
+        }
+
+        [Fact]
+        public void OlderFileThatFailsLater_CountsAsWell()
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(FailedValidation, file: 8, daysOld: 2), Certificate(FailedValidation, file: 7, daysOld: 1));
+
+            Run();
+
+            Assert.Equal("2 document(s) that failed validation", Factor("Failed Validation").Details);
+        }
+
+        [Theory]
+        [InlineData("")]
+        [InlineData("certificate 7")]
+        [InlineData("99999999999")]
+        public void FileNumberThatCannotBeRead_ReplacesNothing(string fileNumber)
+        {
+            var failed = Certificate(FailedValidation, file: null, daysOld: 2);
+            failed["contoso_sharepointitemid"] = fileNumber;
+            var other = Certificate(Passed, file: null, daysOld: 1);
+            other["contoso_sharepointitemid"] = fileNumber;
+            _dataverse.SetRows("contoso_compliancerecord", failed, other);
+
+            Run();
+
+            Assert.Equal(15.25m, _dataverse.Outputs["RiskScore"]);
+        }
+
+        [Theory]
+        [InlineData(8, 60.0, 15.25)]
+        [InlineData(7, 60.0, 15.25)] // The renewal is a new version of the same file
+        [InlineData(8, 2.0, 15.25)]
+        [InlineData(8, 1.0, 0)] // Starts today where the day begins before the one in UTC
+        [InlineData(8, 1.5, 0)] // The same day, entered in another time zone
+        [InlineData(8, 0.0, 0)]
+        [InlineData(8, null, 15.25)]
+        public void RenewedCertificate_TakesThePlaceOfTheFailedOneWhenItStarts(int file, double? daysUntilStart, double expectedScore)
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(FailedValidation, file: 7, daysOld: 2, daysUntilStart: -300),
+                Certificate(Passed, file, daysOld: 1, daysUntilExpiry: 400, daysUntilStart: daysUntilStart));
+
+            Run();
+
+            Assert.Equal((decimal)expectedScore, _dataverse.Outputs["RiskScore"]);
+        }
+
+        [Fact]
+        public void ExpiredCertificateThatHadFailed_CountsUntilTheRenewalStarts()
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(FailedValidation, file: 7, daysOld: 2, daysUntilExpiry: -5, daysUntilStart: -370),
+                Certificate(Passed, file: 8, daysOld: 1, daysUntilExpiry: 400, daysUntilStart: 60));
+
+            Run();
+
+            Assert.Equal("1 expired document(s)", Factor("Expired Documents").Details);
+        }
+
+        [Theory]
+        [InlineData(7)]
+        [InlineData(8)]
+        public void LaterPolicy_StillReplacesTheFailedOneAfterItHasExpired(int fileOfTheLaterPolicy)
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(FailedValidation, file: 7, daysOld: 400, daysUntilExpiry: -370, daysUntilStart: -735),
+                Certificate(Passed, fileOfTheLaterPolicy, daysOld: 300, daysUntilExpiry: -5, daysUntilStart: -370));
+
+            Run();
+
+            Assert.Equal("1 expired document(s)", Factor("Expired Documents").Details);
+        }
+
+        [Theory]
+        [InlineData(8, 9)]
+        [InlineData(8, 8)] // The renewal is a new version of the corrected file
+        [InlineData(7, 7)]
+        public void EarlyRenewal_DoesNotBringBackACorrectedFailure(int fileOfTheCorrectedOne, int fileOfTheRenewal)
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(FailedValidation, file: 7, daysOld: 3),
+                Certificate(Passed, fileOfTheCorrectedOne, daysOld: 2),
+                Certificate(Passed, fileOfTheRenewal, daysOld: 1, daysUntilStart: 60));
+
+            Run();
+
+            Assert.Equal(0m, _dataverse.Outputs["RiskScore"]);
+        }
+
+        [Theory]
+        [InlineData(-300.0, 60.0, "2 document(s) that failed validation")]
+        [InlineData(60.0, -300.0, "2 document(s) that failed validation")]
+        [InlineData(-300.0, -10.0, "1 document(s) that failed validation")]
+        public void FailedCertificatesOfTwoPolicies_BothCountUntilTheRenewalStarts(double daysUntilStartOfTheFirst, double daysUntilStartOfTheSecond, string expectedDetails)
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(FailedValidation, file: 7, daysOld: 2, daysUntilStart: daysUntilStartOfTheFirst),
+                Certificate(FailedValidation, file: 8, daysOld: 1, daysUntilStart: daysUntilStartOfTheSecond));
+
+            Run();
+
+            Assert.Equal(expectedDetails, Factor("Failed Validation").Details);
+        }
+
+        [Theory]
+        [InlineData(60.0, 60.0, 0)]
+        [InlineData(60.4, 60.0, 0)] // The same day, entered in another time zone
+        [InlineData(59.0, 60.0, 15.25)] // Replaces it once it has started
+        [InlineData(61.0, 60.0, 15.25)]
+        [InlineData(-10.0, -11.0, 15.25)]
+        [InlineData(60.0, -300.0, 15.25)] // The running policy after a failed renewal
+        [InlineData(-10.0, -300.0, 15.25)] // The same after the renewal has started
+        [InlineData(-300.0, -10.0, 0)]
+        [InlineData(1.0, 2.0, 15.25)]
+        [InlineData(0.0, 1.0, 0)]
+        [InlineData(null, 60.0, 15.25)]
+        [InlineData(null, -10.0, 0)]
+        [InlineData(60.0, null, 15.25)]
+        [InlineData(2.0, null, 15.25)]
+        [InlineData(1.0, null, 15.25)]
+        [InlineData(-10.0, null, 15.25)] // Without a date, it can be the one of an earlier policy
+        [InlineData(null, null, 0)]
+        public void StartDates_DecideWhetherAnotherFileReplacesTheFailedOne(double? daysUntilStartOfTheFailedOne, double? daysUntilStart, double expectedScore)
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(FailedValidation, file: 7, daysOld: 2, daysUntilStart: daysUntilStartOfTheFailedOne),
+                Certificate(Passed, file: 8, daysOld: 1, daysUntilStart: daysUntilStart));
+
+            Run();
+
+            Assert.Equal((decimal)expectedScore, _dataverse.Outputs["RiskScore"]);
+        }
+
+        [Theory]
+        [InlineData(0, 15.25)]
+        [InlineData(29, 15.25)]
+        [InlineData(58, 15.25)]
+        [InlineData(59, 0)] // From here on, the later policy counts as started
+        [InlineData(60, 0)]
+        public void FailedRenewal_CountsUntilALaterPolicyHasStarted(int daysLater, double expectedScore)
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(FailedValidation, file: 7, daysOld: 2, daysUntilExpiry: 395, daysUntilStart: 30 - daysLater),
+                Certificate(Passed, file: 8, daysOld: 1, daysUntilExpiry: 425, daysUntilStart: 60 - daysLater));
+
+            Run();
+
+            Assert.Equal((decimal)expectedScore, _dataverse.Outputs["RiskScore"]);
+        }
+
+        [Fact]
+        public void LaterFile_ReplacesTheFailedOneOnceTheRightCertificateIsInIt()
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(FailedValidation, file: 7, daysOld: 3),
+                Certificate(FailedValidation, file: 8, daysOld: 2, daysUntilExpiry: -100, daysUntilStart: -465), // The one of last year
+                Certificate(Passed, file: 8, daysOld: 1));
+
+            Run();
+
+            Assert.Equal(0m, _dataverse.Outputs["RiskScore"]);
+        }
+
+        [Fact]
+        public void CorrectedRenewal_StillCountsWhenTheRunningPolicyIsPutIntoItsFile()
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(FailedValidation, file: 7, daysOld: 3, daysUntilStart: 60),
+                Certificate(Passed, file: 8, daysOld: 2, daysUntilStart: 60),
+                Certificate(Passed, file: 8, daysOld: 1, daysUntilStart: -300));
+
+            Run();
+
+            Assert.Equal(0m, _dataverse.Outputs["RiskScore"]);
+            Assert.StartsWith("2 of 2 documents current", Factor("Completeness").Details);
+        }
+
+        [Fact]
+        public void FailedRenewal_CountsUntilTheRightCertificateIsInItsFile()
+        {
+            var failed = Certificate(FailedValidation, file: 7, daysOld: 3, daysUntilStart: 60);
+            var runningPolicy = Certificate(Passed, file: 7, daysOld: 2, daysUntilStart: -300);
+            _dataverse.SetRows("contoso_compliancerecord", failed, runningPolicy);
+            Run();
+            Assert.Equal(15.25m, _dataverse.Outputs["RiskScore"]);
+
+            _dataverse.SetRows("contoso_compliancerecord", failed, runningPolicy, Certificate(Passed, file: 7, daysOld: 1, daysUntilStart: 60));
+            Run();
+            Assert.Equal(0m, _dataverse.Outputs["RiskScore"]);
+            Assert.StartsWith("2 of 2 documents current", Factor("Completeness").Details);
+        }
+
+        [Theory]
+        [InlineData(FailedValidation, 60.0, 60.0, "1 of 1")]
+        [InlineData(FailedValidation, 60.4, 60.0, "1 of 1")] // The same day, entered in another time zone
+        [InlineData(FailedValidation, 59.0, 60.0, "1 of 2")] // Replaces it once it has started
+        [InlineData(FailedValidation, 61.0, 60.0, "1 of 2")]
+        [InlineData(FailedValidation, -10.0, -11.0, "1 of 2")]
+        [InlineData(FailedValidation, 60.0, -300.0, "1 of 2")] // The running policy in the file of a failed renewal
+        [InlineData(FailedValidation, 60.0, null, "1 of 2")]
+        [InlineData(FailedValidation, 1.0, null, "1 of 2")]
+        [InlineData(FailedValidation, -10.0, null, "1 of 2")]
+        [InlineData(FailedValidation, -10.0, -300.0, "1 of 2")] // The same after the renewal has started
+        [InlineData(FailedValidation, 1.0, 2.0, "1 of 2")]
+        [InlineData(FailedValidation, 0.0, 1.0, "1 of 1")]
+        [InlineData(FailedValidation, null, 60.0, "1 of 2")]
+        [InlineData(FailedValidation, null, -10.0, "1 of 1")]
+        [InlineData(FailedValidation, null, null, "1 of 1")]
+        [InlineData(Passed, 60.0, 60.0, "1 of 1")]
+        [InlineData(Passed, 59.0, 60.0, "2 of 2")]
+        [InlineData(Passed, 61.0, 60.0, "2 of 2")]
+        [InlineData(Passed, 60.0, -300.0, "2 of 2")]
+        [InlineData(Passed, -10.0, -300.0, "2 of 2")]
+        [InlineData(Passed, 1.0, 2.0, "2 of 2")]
+        [InlineData(Passed, 0.0, 1.0, "1 of 1")]
+        public void StartDates_DecideWhetherANewVersionReplacesTheOneBefore(int resultOfTheOneBefore, double? daysUntilStartOfTheOneBefore, double? daysUntilStart, string expectedDetails)
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(resultOfTheOneBefore, file: 7, daysOld: 2, daysUntilStart: daysUntilStartOfTheOneBefore),
+                Certificate(Passed, file: 7, daysOld: 1, daysUntilStart: daysUntilStart));
+
+            Run();
+
+            Assert.StartsWith(expectedDetails + " documents current", Factor("Completeness").Details);
+        }
+
+        [Theory]
+        [InlineData(TaxForm, TaxForm, 8)]
+        [InlineData(TaxForm, TaxForm, 7)]
+        [InlineData(BusinessLicense, BusinessLicense, 8)]
+        [InlineData(BusinessLicense, InsuranceCertificate, 8)]
+        [InlineData(InsuranceCertificate, BusinessLicense, 8)]
+        [InlineData(InsuranceCertificate, BusinessLicense, 7)]
+        [InlineData(null, null, 8)]
+        public void OnlyInsuranceCertificates_ReplaceEachOther(int? typeOfTheFailedOne, int? typeOfTheOtherOne, int fileOfTheOtherOne)
+        {
+            var failed = Certificate(FailedValidation, file: 7, daysOld: 2);
+            failed["contoso_compliancedoctype"] = Option(typeOfTheFailedOne);
+            var other = Certificate(Passed, fileOfTheOtherOne, daysOld: 1);
+            other["contoso_compliancedoctype"] = Option(typeOfTheOtherOne);
+            _dataverse.SetRows("contoso_compliancerecord", failed, other);
+
+            Run();
+
+            Assert.Equal(15.25m, _dataverse.Outputs["RiskScore"]);
+        }
+
+        [Theory]
+        [InlineData(200, 0, "1 of 1 documents current")]
+        [InlineData(10, 1.75, "1 of 1 documents current")]
+        [InlineData(-5, 25.25, "0 of 1 documents current")]
+        public void PassedCertificateThatIsCheckedAgain_CountsOnce(int daysUntilExpiry, double expectedScore, string expectedDetails)
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(Passed, file: 7, daysOld: 3, daysUntilExpiry), Certificate(Passed, file: 7, daysOld: 2, daysUntilExpiry),
+                Certificate(Passed, file: 7, daysOld: 1, daysUntilExpiry));
+
+            Run();
+
+            Assert.Equal((decimal)expectedScore, _dataverse.Outputs["RiskScore"]);
+            Assert.StartsWith(expectedDetails, Factor("Completeness").Details);
+        }
+
+        [Theory]
+        [InlineData(7, 25.25)]
+        [InlineData(8, 15.25)] // The certificate that passed is still on file
+        public void CertificateThatFails_TakesThePlaceOfThePassedOneInTheSameFile(int fileOfTheFailedOne, double expectedScore)
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(Passed, file: 7, daysOld: 2), Certificate(FailedValidation, fileOfTheFailedOne, daysOld: 1));
+
+            Run();
+
+            Assert.Equal((decimal)expectedScore, _dataverse.Outputs["RiskScore"]);
+        }
+
+        [Theory]
+        [InlineData(Passed, -5, -3.0, 0)]
+        [InlineData(Passed, -5, 60.0, 15.25)]
+        [InlineData(FailedValidation, 100, 60.0, 15.25)]
+        [InlineData(FailedValidation, 100, 0.0, 25.25)]
+        public void RenewedCertificateInTheSameFile_TakesThePlaceOfThePassedOneWhenItStarts(int validationResult, int daysUntilExpiry, double daysUntilStart, double expectedScore)
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(Passed, file: 7, daysOld: 300, daysUntilExpiry, daysUntilStart: -330),
+                Certificate(validationResult, file: 7, daysOld: 1, daysUntilExpiry: 400, daysUntilStart: daysUntilStart));
+
+            Run();
+
+            Assert.Equal((decimal)expectedScore, _dataverse.Outputs["RiskScore"]);
+        }
+
+        [Theory]
+        [InlineData(Revoked)]
+        [InlineData(Expired)]
+        public void PassedCertificateThatWasDeactivated_CountsAsExpiredWhenItsFileIsCheckedAgain(int statusCode)
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Inactive(Certificate(Passed, file: 7, daysOld: 2), statusCode), Certificate(Passed, file: 7, daysOld: 1));
+
+            Run();
+
+            Assert.Equal("1 expired document(s)", Factor("Expired Documents").Details);
+        }
+
+        [Theory]
+        [InlineData(Revoked, 25.25)]
+        [InlineData(Superseded, 0)]
+        public void DeactivatedCheck_TakesThePlaceOfTheOneBeforeUnlessItIsSuperseded(int statusCode, double expectedScore)
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(Passed, file: 7, daysOld: 2), Inactive(Certificate(Passed, file: 7, daysOld: 1), statusCode));
+
+            Run();
+
+            Assert.Equal((decimal)expectedScore, _dataverse.Outputs["RiskScore"]);
+        }
+
+        [Fact]
+        public void CertificateThatFailedSeveralTimes_CountsOnce()
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(FailedValidation, file: 7, daysOld: 4), Certificate(FailedValidation, file: 7, daysOld: 3),
+                Certificate(FailedValidation, file: 8, daysOld: 2), Certificate(FailedValidation, file: 8, daysOld: 1));
+
+            Run();
+
+            Assert.Equal(85m, _dataverse.Outputs["ComplianceScore"]);
+            Assert.Equal("1 document(s) that failed validation", Factor("Failed Validation").Details);
+        }
+
+        [Theory]
+        [InlineData(Passed, Expired)]
+        [InlineData(Passed, Revoked)]
+        [InlineData(FailedValidation, Revoked)]
+        public void NewerCertificate_KeepsThePlaceOfTheFailedOneWhenItIsNoLongerActive(int validationResult, int statusCode)
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(FailedValidation, file: 7, daysOld: 2), Inactive(Certificate(validationResult, file: 8, daysOld: 1), statusCode));
+
+            Run();
+
+            Assert.Equal(25.25m, _dataverse.Outputs["RiskScore"]);
+            Assert.Equal("1 expired document(s)", Factor("Expired Documents").Details);
+            Assert.DoesNotContain("Failed Validation", FactorNames());
+        }
+
+        [Fact]
+        public void NewerCertificate_KeepsThePlaceOfTheFailedOneAfterItsExpiryDate()
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(FailedValidation, file: 7, daysOld: 2), Certificate(Passed, file: 8, daysOld: 1, daysUntilExpiry: -1));
+
+            Run();
+
+            Assert.Equal(25.25m, _dataverse.Outputs["RiskScore"]);
+            Assert.DoesNotContain("Failed Validation", FactorNames());
+        }
+
+        [Theory]
+        [InlineData(Passed)]
+        [InlineData(FailedValidation)]
+        public void SupersededCertificate_ReplacesNothing(int validationResult)
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(FailedValidation, file: 7, daysOld: 2), Inactive(Certificate(validationResult, file: 8, daysOld: 1), Superseded));
+
+            Run();
+
+            Assert.Equal(25.25m, _dataverse.Outputs["RiskScore"]);
+            Assert.Equal("1 document(s) that failed validation", Factor("Failed Validation").Details);
+        }
+
+        [Fact]
+        public void RevokedCertificateThatHadFailed_IsReplacedAsWell()
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Inactive(Certificate(FailedValidation, file: 7, daysOld: 2), Revoked), Certificate(Passed, file: 8, daysOld: 1));
+
+            Run();
+
+            Assert.Equal(0m, _dataverse.Outputs["RiskScore"]);
+        }
+
+        [Theory]
+        [InlineData(Passed)]
+        [InlineData(NeedsReview)]
+        [InlineData(null)]
+        public void ExpiredCertificateThatDidNotFail_CountsEvenWhenARenewedOneIsOnFile(int? validationResult)
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(validationResult, file: 7, daysOld: 400, daysUntilExpiry: -5), Certificate(Passed, file: 8, daysOld: 1));
+
+            Run();
+
+            Assert.Equal(15.25m, _dataverse.Outputs["RiskScore"]);
+        }
+
+        [Theory]
+        [InlineData(1, 2)]
+        [InlineData(2, 1)]
+        public void CorrectedCertificate_OnAnotherPage_StillTakesThePlaceOfTheFailedOne(byte idOfTheFailedOne, byte idOfTheCorrectedOne)
+        {
+            var failed = Certificate(FailedValidation, file: 7, daysOld: 2);
+            failed.Id = new Guid(idOfTheFailedOne, 0, 0, new byte[8]);
+            var corrected = Certificate(Passed, file: 8, daysOld: 1);
+            corrected.Id = new Guid(idOfTheCorrectedOne, 0, 0, new byte[8]);
+            _dataverse.PageSize = 1;
+            _dataverse.SetRows("contoso_compliancerecord", failed, corrected);
+
+            Run();
+
+            Assert.Equal(0m, _dataverse.Outputs["RiskScore"]);
+        }
+
         [Fact]
         public void OnlyDocumentThatFailedValidation_IsAHigherRiskThanNone()
         {
@@ -272,8 +842,8 @@ namespace Contoso.VendorRisk.Plugins.Tests
 
             Assert.Equal(new[]
             {
-                "High: Check the validation notes, request a corrected document, and set the failed record to Superseded once the corrected one is on file",
                 "High: Investigate reason for vendor hold status in ERP and resolve before resuming orders",
+                "High: Request a corrected document (see validation notes). Once in force, set all records it replaces to Superseded if one still counts",
                 "High: Request updated compliance documents immediately",
                 "High: Request vendor to renew SAM.gov registration immediately",
                 "High: Urgently request renewed or corrected compliance documents",
@@ -765,6 +1335,26 @@ namespace Contoso.VendorRisk.Plugins.Tests
             ["contoso_validationresult"] = validationResult == null ? null : new OptionSetValue(validationResult.Value),
             ["statecode"] = new OptionSetValue(0)
         };
+
+        /// <summary>An insurance certificate as the document flow stores it. A later file has a higher number.</summary>
+        private Entity Certificate(int? validationResult, int? file, double daysOld, int? daysUntilExpiry = 200, double? daysUntilStart = -100)
+        {
+            var certificate = Document(daysUntilExpiry, validationResult);
+            certificate["contoso_compliancedoctype"] = Option(InsuranceCertificate);
+            certificate["contoso_issuedate"] = daysUntilStart == null ? (DateTime?)null : AssessmentDate.Date.AddDays(daysUntilStart.Value);
+            certificate["contoso_sharepointitemid"] = file?.ToString();
+            certificate["contoso_validateddate"] = AssessmentDate.AddDays(-daysOld);
+            return certificate;
+        }
+
+        private static Entity Inactive(Entity document, int statusCode)
+        {
+            document["statecode"] = Option(1);
+            document["statuscode"] = Option(statusCode);
+            return document;
+        }
+
+        private static OptionSetValue Option(int? value) => value == null ? null : new OptionSetValue(value.Value);
 
         private static Entity Erp(int? averageDaysToPay, string status, string number = "V-1001") => new Entity("contoso_erpvendormaster", Guid.NewGuid())
         {

@@ -11,6 +11,8 @@ namespace Contoso.VendorRisk.Plugins.Services
     {
         private const int Active = 0;
         private const int Superseded = 330650004;
+        private const int InsuranceCertificate = 100000000;
+        private const int Passed = 100000000;
         private const int FailedValidation = 100000001;
 
         /// <summary>Counts the compliance documents of each vendor by how they stand on the given day.</summary>
@@ -21,7 +23,9 @@ namespace Contoso.VendorRisk.Plugins.Services
 
             var query = new QueryExpression("contoso_compliancerecord")
             {
-                ColumnSet = new ColumnSet("contoso_vendor", "contoso_expirationdate", "contoso_validationresult", "statecode", "statuscode"),
+                ColumnSet = new ColumnSet(
+                    "contoso_vendor", "contoso_compliancedoctype", "contoso_issuedate", "contoso_expirationdate", "contoso_sharepointitemid",
+                    "contoso_validationresult", "contoso_validateddate", "createdon", "statecode", "statuscode"),
                 Criteria = new FilterExpression
                 {
                     Conditions =
@@ -34,42 +38,99 @@ namespace Contoso.VendorRisk.Plugins.Services
                 PageInfo = new PagingInfo { Count = 5000, PageNumber = 1 }
             };
 
+            var records = new List<Entity>();
             EntityCollection page;
             do
             {
                 page = service.RetrieveMultiple(query);
-
-                foreach (var record in page.Entities)
-                {
-                    var vendor = record.GetAttributeValue<EntityReference>("contoso_vendor");
-                    if (vendor != null && result.TryGetValue(vendor.Id, out var data))
-                        Count(record, data, today, warningDate);
-                }
+                records.AddRange(page.Entities);
 
                 query.PageInfo.PageNumber++;
                 query.PageInfo.PagingCookie = page.PagingCookie;
             } while (page.MoreRecords);
 
+            var documentsByVendor = records.ToLookup(record => record.GetAttributeValue<EntityReference>("contoso_vendor")?.Id);
+            foreach (var vendorId in vendorIds)
+            {
+                foreach (var document in WithoutReplacedOnes(documentsByVendor[vendorId], today))
+                    Count(document, result[vendorId], today, warningDate);
+            }
+
             return result;
         }
 
+        /// <summary>Leaves out the documents whose place another one has taken. They say nothing about the vendor any more.</summary>
+        private static IEnumerable<Entity> WithoutReplacedOnes(IEnumerable<Entity> documentsOfVendor, DateTime today)
+        {
+            // Where the day begins before the one in UTC, a policy that starts today has the date of tomorrow
+            var tomorrow = today.AddDays(1);
+
+            var records = documentsOfVendor
+                .Select(document => new
+                {
+                    Document = document,
+                    HasFailed = IsCertificate(document, FailedValidation),
+                    File = FileNumber(document),
+                    // An import can create the records in another order than that of the checks
+                    CheckedOn = document.GetAttributeValue<DateTime?>("contoso_validateddate") ?? document.GetAttributeValue<DateTime>("createdon"),
+                    Start = StartDate(document)
+                })
+                .Where(record => record.File != null)
+                .ToList();
+
+            var firstCheckOfFile = records
+                .GroupBy(record => record.File.Value)
+                .ToDictionary(file => file.Key, file => file.Min(record => record.CheckedOn));
+
+            var checks = records
+                .Where(record => record.HasFailed || IsCertificate(record.Document, Passed))
+                .ToList();
+
+            // Every change to a file has it checked again, so a newer check of a file replaces the older ones. A passed certificate that was deactivated by hand still counts as expired.
+            // Another file only replaces a failed certificate, and only when it was uploaded later and was first checked after the failure.
+            // In both cases, a policy with the same start takes the place at once, one that starts later as soon as it has started, and one that starts earlier never.
+            var replaced = checks
+                .Where(older => (older.HasFailed || IsActive(older.Document)) && checks.Any(newer =>
+                    newer.CheckedOn > older.CheckedOn
+                    && (newer.Start == older.Start || (newer.Start > older.Start && newer.Start <= tomorrow))
+                    && (newer.File == older.File
+                        || (older.HasFailed
+                            && newer.File > older.File
+                            && firstCheckOfFile[newer.File.Value] > older.CheckedOn))))
+                .Select(older => older.Document);
+
+            return documentsOfVendor.Where(document => Option(document, "statuscode") != Superseded).Except(replaced);
+        }
+
+        /// <summary>The day on which the policy starts. The document flow stores it as the issue date. A policy without one counts as the earliest.</summary>
+        private static DateTime StartDate(Entity document) => (document.GetAttributeValue<DateTime?>("contoso_issuedate") ?? DateTime.MinValue).Date;
+
+        /// <summary>Tells whether this is an insurance certificate with the given validation result, and not a superseded one.</summary>
+        private static bool IsCertificate(Entity document, int validationResult) =>
+            Option(document, "contoso_compliancedoctype") == InsuranceCertificate
+            && Option(document, "contoso_validationresult") == validationResult
+            && Option(document, "statuscode") != Superseded;
+
+        /// <summary>SharePoint numbers the files of a library in the order of their upload. A changed file keeps its number.</summary>
+        private static int? FileNumber(Entity document) =>
+            int.TryParse(document.GetAttributeValue<string>("contoso_sharepointitemid"), out var number) ? number : (int?)null;
+
+        private static bool IsActive(Entity document) => (Option(document, "statecode") ?? Active) == Active;
+
+        private static int? Option(Entity record, string column) => record.GetAttributeValue<OptionSetValue>(column)?.Value;
+
         private static void Count(Entity record, ComplianceData data, DateTime today, DateTime warningDate)
         {
-            // Another document took its place, so it says nothing about the vendor any more
-            if (record.GetAttributeValue<OptionSetValue>("statuscode")?.Value == Superseded)
-                return;
-
             data.TotalDocuments++;
 
             // The stored time depends on the time zone of the person who entered the date
             var expirationDate = record.GetAttributeValue<DateTime?>("contoso_expirationdate")?.Date;
-            var isActive = (record.GetAttributeValue<OptionSetValue>("statecode")?.Value ?? Active) == Active;
 
-            if (!isActive || expirationDate < today)
+            if (!IsActive(record) || expirationDate < today)
             {
                 data.ExpiredDocuments++;
             }
-            else if (record.GetAttributeValue<OptionSetValue>("contoso_validationresult")?.Value == FailedValidation)
+            else if (Option(record, "contoso_validationresult") == FailedValidation)
             {
                 data.FailedValidationDocuments++;
             }
