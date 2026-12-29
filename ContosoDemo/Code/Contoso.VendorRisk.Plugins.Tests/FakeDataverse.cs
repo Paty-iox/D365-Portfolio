@@ -27,7 +27,7 @@ namespace Contoso.VendorRisk.Plugins.Tests
                 "contoso_country contoso_employeecount contoso_notes contoso_onboardingdate contoso_postalcode contoso_primarycategory contoso_primarycontact " +
                 "contoso_riskcategory contoso_stateprovince contoso_streetaddress contoso_taxidein contoso_vendorname contoso_vendornumber contoso_website " +
                 "contoso_yearsinbusiness",
-            ["contoso_compliancerecord"] = "createdon statecode statuscode contoso_compliancerecordid contoso_carrierissuer contoso_certificatenumber " +
+            ["contoso_compliancerecord"] = "createdon modifiedon statecode statuscode contoso_compliancerecordid contoso_carrierissuer contoso_certificatenumber " +
                 "contoso_compliancedoctype contoso_documenturl contoso_expirationdate contoso_extracteddata contoso_glcoveragelimit contoso_issuedate " +
                 "contoso_processeddate contoso_processedstatus contoso_recordnumber contoso_sharepointitemid contoso_validatedby contoso_validateddate " +
                 "contoso_validationnotes contoso_validationresult contoso_vendor contoso_wccoveragelimit",

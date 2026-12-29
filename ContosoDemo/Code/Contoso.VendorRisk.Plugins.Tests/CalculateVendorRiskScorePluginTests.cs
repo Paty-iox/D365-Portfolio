@@ -368,6 +368,190 @@ namespace Contoso.VendorRisk.Plugins.Tests
             Assert.Equal((decimal)expectedScore, _dataverse.Outputs["RiskScore"]);
         }
 
+        [Theory]
+        [InlineData(7, 13.9, 0)]
+        [InlineData(8, 13.9, 0)]
+        [InlineData(7, 14.0, 25.25)] // At midnight, so on the next day
+        [InlineData(8, 14.0, 25.25)]
+        [InlineData(7, 240.0, 25.25)]
+        [InlineData(8, 240.0, 25.25)]
+        public void FailureThatWasCorrectedAfterTheAssessmentDate_StillCounts(int file, double hoursLater, double expectedScore)
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(FailedValidation, file: 7, daysOld: 0),
+                Certificate(Passed, file, daysOld: -hoursLater / 24));
+
+            Run();
+
+            Assert.Equal((decimal)expectedScore, _dataverse.Outputs["RiskScore"]);
+        }
+
+        [Theory]
+        [InlineData(0, "1 of 1")]
+        [InlineData(1, "1 of 1")] // Today for a caller can still be yesterday in UTC
+        [InlineData(2, "0 of 1")]
+        public void FailureThatHasBeenCorrected_StillCountsOnceTheAssessmentDateHasEndedEverywhere(int daysAgo, string expectedDetails)
+        {
+            DateTime now;
+            do
+            {
+                now = DateTime.UtcNow;
+                var failed = Certificate(FailedValidation, file: 7, daysOld: 0);
+                var corrected = Certificate(Passed, file: 7, daysOld: 0);
+                failed["contoso_expirationdate"] = corrected["contoso_expirationdate"] = now.Date.AddDays(200);
+                failed["contoso_validateddate"] = now.AddDays(-10);
+                corrected["contoso_validateddate"] = now.AddDays(1);
+                _dataverse.SetRows("contoso_compliancerecord", failed, corrected);
+                _dataverse.Inputs["AssessmentDate"] = now.AddDays(-daysAgo);
+
+                Run();
+            } while (now.Date != DateTime.UtcNow.Date); // Midnight has passed meanwhile
+
+            Assert.StartsWith(expectedDetails + " documents current", Factor("Completeness").Details);
+        }
+
+        [Theory]
+        [InlineData(7, Passed)]
+        [InlineData(7, FailedValidation)]
+        [InlineData(8, Passed)]
+        [InlineData(8, FailedValidation)]
+        [InlineData(8, NeedsReview)]
+        [InlineData(8, null)]
+        public void CertificateThatWasCheckedAfterTheAssessmentDate_DoesNotCountNextToAFailureOfThatDay(int file, int? validationResult)
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(FailedValidation, file: 7, daysOld: 5),
+                Certificate(validationResult, file, daysOld: -10));
+
+            Run();
+
+            Assert.StartsWith("0 of 1 documents current", Factor("Completeness").Details);
+        }
+
+        [Fact]
+        public void OtherCertificatesOfTheAssessmentDate_CountNextToAFailureOfThatDay()
+        {
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(Passed, file: 6, daysOld: 5),
+                Certificate(FailedValidation, file: 7, daysOld: 5),
+                Certificate(FailedValidation, file: 6, daysOld: -5),
+                Certificate(Passed, file: 8, daysOld: -10));
+
+            Run();
+
+            Assert.StartsWith("1 of 2 documents current", Factor("Completeness").Details);
+        }
+
+        [Theory]
+        [InlineData(7, Passed, "1 of 1")]
+        [InlineData(7, FailedValidation, "0 of 1")]
+        [InlineData(8, Passed, "2 of 2")]
+        [InlineData(8, FailedValidation, "1 of 2")]
+        public void CertificateThatWasCheckedAfterTheAssessmentDate_CountsWithoutAFailureOfThatDay(int file, int validationResult, string expectedDetails)
+        {
+            var taxForm = Certificate(FailedValidation, file: 9, daysOld: 5);
+            taxForm["contoso_compliancedoctype"] = Option(TaxForm);
+            taxForm["statuscode"] = Option(Superseded);
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(Passed, file: 7, daysOld: 5),
+                Certificate(validationResult, file, daysOld: -10),
+                taxForm);
+
+            Run();
+
+            Assert.StartsWith(expectedDetails + " documents current", Factor("Completeness").Details);
+        }
+
+        [Theory]
+        [InlineData(null, null, "0 of 1")]
+        [InlineData(7, Expired, "0 of 1")]
+        [InlineData(7, Superseded, "1 of 1")]
+        public void FailureOfTheAssessmentDate_LeavesOutLaterCertificatesUnlessItWasSuperseded(int? file, int? statusCode, string expectedDetails)
+        {
+            var failed = Certificate(FailedValidation, file, daysOld: 5);
+            if (statusCode != null)
+                Inactive(failed, statusCode.Value)["modifiedon"] = AssessmentDate.AddDays(-1);
+            _dataverse.SetRows("contoso_compliancerecord", failed, Certificate(Passed, file: 8, daysOld: -10));
+
+            Run();
+
+            Assert.StartsWith(expectedDetails + " documents current", Factor("Completeness").Details);
+        }
+
+        [Theory]
+        [InlineData(Superseded, 0.0, "0 of 1")]
+        [InlineData(Superseded, 13.9, "0 of 1")]
+        [InlineData(Superseded, 14.0, "1 of 1")] // At midnight, so on the next day
+        [InlineData(Superseded, null, "1 of 1")]
+        [InlineData(Expired, 13.9, "0 of 2")]
+        [InlineData(Expired, 14.0, "1 of 2")]
+        [InlineData(Revoked, 13.9, "0 of 2")]
+        [InlineData(Revoked, 14.0, "1 of 2")]
+        public void LaterCertificate_CountsWhenOneOfThatDayCanHaveBeenDeactivatedSince(int statusCode, double? modifiedHoursLater, string expectedDetails)
+        {
+            var deactivated = Inactive(Certificate(Passed, file: null, daysOld: 5), statusCode);
+            deactivated["modifiedon"] = modifiedHoursLater == null ? (DateTime?)null : AssessmentDate.AddHours(modifiedHoursLater.Value);
+            _dataverse.SetRows("contoso_compliancerecord",
+                deactivated,
+                Certificate(FailedValidation, file: 7, daysOld: 5),
+                Certificate(Passed, file: 7, daysOld: -10));
+
+            Run();
+
+            Assert.StartsWith(expectedDetails + " documents current", Factor("Completeness").Details);
+        }
+
+        [Theory]
+        [InlineData(Superseded)]
+        [InlineData(Expired)]
+        [InlineData(Revoked)]
+        public void LaterCertificate_DoesNotCountWhenOnlyOtherRecordsWereDeactivatedSince(int statusCode)
+        {
+            var taxForm = Inactive(Certificate(Passed, file: 6, daysOld: 5), Superseded);
+            taxForm["contoso_compliancedoctype"] = Option(TaxForm);
+            var laterOne = Inactive(Certificate(Passed, file: 8, daysOld: -14.0 / 24, daysUntilStart: 50), statusCode); // At midnight, so on the next day
+            var failed = Certificate(FailedValidation, file: 7, daysOld: 5);
+            taxForm["modifiedon"] = laterOne["modifiedon"] = failed["modifiedon"] = AssessmentDate.AddDays(20);
+            _dataverse.SetRows("contoso_compliancerecord", taxForm, laterOne, failed, Certificate(Passed, file: 9, daysOld: -10));
+
+            Run();
+
+            Assert.StartsWith("0 of 1 documents current", Factor("Completeness").Details);
+        }
+
+        [Theory]
+        [InlineData(-10.0, null, "0 of 1")]
+        [InlineData(5.0, null, "1 of 1")]
+        [InlineData(-10.0, 5.0, "1 of 1")] // Imported after that day
+        [InlineData(5.0, -10.0, "0 of 1")]
+        public void CorrectionWithoutATimeOfTheCheck_CountsFromTheDayOfItsCreation(double createdDaysOld, double? checkedDaysOld, string expectedDetails)
+        {
+            var corrected = Certificate(Passed, file: 8, daysOld: checkedDaysOld ?? 0);
+            corrected["createdon"] = AssessmentDate.AddDays(-createdDaysOld);
+            if (checkedDaysOld == null)
+                corrected.Attributes.Remove("contoso_validateddate");
+            _dataverse.SetRows("contoso_compliancerecord", Certificate(FailedValidation, file: 7, daysOld: 20), corrected);
+
+            Run();
+
+            Assert.StartsWith(expectedDetails + " documents current", Factor("Completeness").Details);
+        }
+
+        [Fact]
+        public void OtherDocumentsFromAfterTheAssessmentDate_StillCount()
+        {
+            var taxForm = Certificate(Passed, file: 9, daysOld: -10);
+            taxForm["contoso_compliancedoctype"] = Option(TaxForm);
+            _dataverse.SetRows("contoso_compliancerecord",
+                Certificate(FailedValidation, file: 7, daysOld: 5),
+                Certificate(Passed, file: null, daysOld: -10),
+                taxForm);
+
+            Run();
+
+            Assert.StartsWith("2 of 3 documents current", Factor("Completeness").Details);
+        }
+
         [Fact]
         public void ExpiredCertificateThatHadFailed_CountsUntilTheRenewalStarts()
         {

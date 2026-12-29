@@ -25,7 +25,7 @@ namespace Contoso.VendorRisk.Plugins.Services
             {
                 ColumnSet = new ColumnSet(
                     "contoso_vendor", "contoso_compliancedoctype", "contoso_issuedate", "contoso_expirationdate", "contoso_sharepointitemid",
-                    "contoso_validationresult", "contoso_validateddate", "createdon", "statecode", "statuscode"),
+                    "contoso_validationresult", "contoso_validateddate", "createdon", "modifiedon", "statecode", "statuscode"),
                 Criteria = new FilterExpression
                 {
                     Conditions =
@@ -52,11 +52,30 @@ namespace Contoso.VendorRisk.Plugins.Services
             var documentsByVendor = records.ToLookup(record => record.GetAttributeValue<EntityReference>("contoso_vendor")?.Id);
             foreach (var vendorId in vendorIds)
             {
-                foreach (var document in WithoutReplacedOnes(documentsByVendor[vendorId], today))
+                foreach (var document in WithoutReplacedOnes(WithoutLaterOnes(documentsByVendor[vendorId], today), today))
                     Count(document, result[vendorId], today, warningDate);
             }
 
             return result;
+        }
+
+        /// <summary>When a certificate had failed by a day in the past, leaves out the ones from files that were checked after that day. So a failure that was only corrected later still counts.</summary>
+        private static IEnumerable<Entity> WithoutLaterOnes(IEnumerable<Entity> documentsOfVendor, DateTime today)
+        {
+            // Yesterday in UTC can still be today for a caller
+            if (today >= DateTime.UtcNow.Date.AddDays(-1))
+                return documentsOfVendor;
+
+            var tomorrow = today.AddDays(1);
+            var certificates = documentsOfVendor.Where(document => Option(document, "contoso_compliancedoctype") == InsuranceCertificate).ToList();
+            var ofThatDay = certificates.Where(document => CheckedOn(document) < tomorrow).ToList();
+
+            // One that was changed after that day can have been deactivated since, and a later one can have taken its place. Without that one, the vendor would look worse than on that day
+            var allStandAsOnThatDay = ofThatDay.All(document => IsActive(document) || document.GetAttributeValue<DateTime?>("modifiedon") < tomorrow);
+            if (!allStandAsOnThatDay || !ofThatDay.Any(document => IsCertificate(document, FailedValidation)))
+                return documentsOfVendor;
+
+            return documentsOfVendor.Except(certificates.Where(document => FileNumber(document) != null && CheckedOn(document) >= tomorrow));
         }
 
         /// <summary>Leaves out the documents whose place another one has taken. They say nothing about the vendor any more.</summary>
@@ -71,8 +90,7 @@ namespace Contoso.VendorRisk.Plugins.Services
                     Document = document,
                     HasFailed = IsCertificate(document, FailedValidation),
                     File = FileNumber(document),
-                    // An import can create the records in another order than that of the checks
-                    CheckedOn = document.GetAttributeValue<DateTime?>("contoso_validateddate") ?? document.GetAttributeValue<DateTime>("createdon"),
+                    CheckedOn = CheckedOn(document),
                     Start = StartDate(document)
                 })
                 .Where(record => record.File != null)
@@ -101,6 +119,10 @@ namespace Contoso.VendorRisk.Plugins.Services
 
             return documentsOfVendor.Where(document => Option(document, "statuscode") != Superseded).Except(replaced);
         }
+
+        /// <summary>The time of the check. An import can create the records in another order than that of the checks.</summary>
+        private static DateTime CheckedOn(Entity document) =>
+            document.GetAttributeValue<DateTime?>("contoso_validateddate") ?? document.GetAttributeValue<DateTime>("createdon");
 
         /// <summary>The day on which the policy starts. The document flow stores it as the issue date. A policy without one counts as the earliest.</summary>
         private static DateTime StartDate(Entity document) => (document.GetAttributeValue<DateTime?>("contoso_issuedate") ?? DateTime.MinValue).Date;
